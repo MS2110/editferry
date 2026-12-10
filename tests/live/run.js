@@ -279,8 +279,6 @@ async function setup() {
     web,
   )
   assert.equal((await once(build, 'exit'))[0], 0)
-  const precache = child(process.execPath, [path.join(web, 'precache.js'), path.join(dir, 'web')], {}, web)
-  assert.equal((await once(precache, 'exit'))[0], 0)
   if (process.env.EDITFERRY_TEST_DESKTOP === '1') {
     const { packageLinux } = await import('../../examples/desktop/package-app.js')
     desktopExecutable = await packageLinux(path.join(dir, 'web'), path.join(dir, 'installed'))
@@ -439,9 +437,7 @@ async function scenarios() {
   await verifyOfflineRename({
     title: 'Saved offline',
     async saveOffline(title) {
-      await phone.page.evaluate(async () => {
-        if (location.protocol !== 'editferry:') await navigator.serviceWorker.ready
-      })
+      await phone.page.waitForFunction(() => location.protocol === 'editferry:' || navigator.serviceWorker.controller)
       await phone.context.setOffline(true)
       await rename(phone.page, title)
     },

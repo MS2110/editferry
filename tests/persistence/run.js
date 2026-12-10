@@ -44,7 +44,6 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
       },
     ],
   })
-  execFileSync(process.execPath, [path.join(root, 'examples/web/precache.js'), dist])
   const server = createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname
     const file = path.resolve(dist, '.' + (name === '/' ? '/index.html' : name))
@@ -115,9 +114,8 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
   await t.test(
     'fdd5f9a save, interrupted schema replacement, new offline process, one authorized write',
     async () => {
+      await page.waitForFunction(() => navigator.serviceWorker.controller)
       await run(async () => {
-        await navigator.serviceWorker.register('./sw.js')
-        await navigator.serviceWorker.ready
         await fixture.open(true)
         await fixture.download('Server', 1)
         await fixture.session.verify(true)

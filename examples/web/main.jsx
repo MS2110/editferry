@@ -6,10 +6,6 @@ import { taskSchema } from 'editferry'
 import { PilotApp } from '../shared/PilotApp.jsx'
 import { edgeOperations } from '../shared/workflow.js'
 
-// An installed build precaches only its static shell. Auth and task traffic use the network.
-if (import.meta.env.PROD && ['http:', 'https:'].includes(location.protocol) && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js')
-}
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 const endpoint = import.meta.env.VITE_POWERSYNC_URL

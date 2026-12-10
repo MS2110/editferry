@@ -154,7 +154,21 @@ Keep one handle per active screen and scope. On open, foreground and reconnect, 
 
 `createTaskRpcOperations()` connects the supplied Supabase client to the two functions in the pilot migration. If your functions have different names and follow the same contract, pass `{ access: 'can_read_my_task', rename: 'rename_my_task' }` to the helper. For other argument names, an Edge Function, or a different response format, supply your own two callbacks. The server still checks permissions, tracks the revision and remembers each accepted edit. [Function arguments and results](offline-operations.md#pilot-adapter) · [Edge example](../examples/shared/workflow.js)
 
-For a standalone Vite client, use the worker, WASM and `react-native` alias settings in the [example Vite configuration](../examples/web/vite.config.js). After `vite build`, run `node precache.js` with the [example precache script](../examples/web/precache.js) in your app root. It writes `dist/sw.js` and includes the built HTML, JavaScript workers and SQLite WASM files in the cache. For an app served at the origin root, register it in the browser with `navigator.serviceWorker.register('/sw.js')`. Serve the built assets from the same localhost or HTTPS origin on both launches. Wait until the worker controls an online page before closing the browser and reopening offline.
+Add the packed SDK's Vite integration to your existing `plugins` array. The [example Vite configuration](../examples/web/vite.config.js) uses the same setup.
+
+```js
+import { defineConfig } from 'vite'
+import wasm from 'vite-plugin-wasm'
+import { editferryWeb } from 'editferry/vite'
+
+export default defineConfig({
+  plugins: [editferryWeb({ wasm, offline: { entry: 'index.html' } })],
+})
+```
+
+Run `vite build` and serve the output from localhost or HTTPS at the Vite `base`, such as `/` or `/repairs/`. A relative base (`./`) works when you open the entry at its deployed path. The selected HTML entry registers `sw.js`, which precaches that page, its bundled dependencies and the build's compiled workers and their dependencies, including SQLite WASM. Open the deployed app online and wait until `navigator.serviceWorker.controller` is set before closing the browser and reopening the same entry offline. Use a distinct base path for each app sharing an origin.
+
+List any extra public shell files explicitly, for example `offline: { entry: 'index.html', publicAssets: ['icons/app.svg'] }` for `public/icons/app.svg`. Keep those files and the entry static and public. Auth, APIs and task records continue through your app's existing network and database paths. If you already manage a service worker, use `editferryWeb({ wasm })` for the worker build settings and keep managing your own offline shell.
 
 The package exports `verifyRenameContract` from `editferry/testing` for Node tests. Pass your app's `client`, `scope`, `operations`, an `unassigned: { client, actor }` test account, a distinct valid `title`, and `readServerTitle()` returning `{ title, version }`. It renames the disposable fixture through your authorized operation and checks isolation, concurrent duplicate deliveries, replay after commit and stale-revision conflicts. See its use in the [live test](../tests/live/run.js).
 

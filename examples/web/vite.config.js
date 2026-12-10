@@ -1,8 +1,7 @@
 import { defineConfig } from 'vite'
 import wasm from 'vite-plugin-wasm'
+import { editferryWeb } from 'editferry/vite'
+
 export default defineConfig({
-  resolve: { alias: { 'react-native': 'react-native-web' } },
-  plugins: [wasm()],
-  worker: { format: 'es', plugins: () => [wasm()] },
-  optimizeDeps: { exclude: ['@journeyapps/wa-sqlite', '@powersync/web'] },
+  plugins: [editferryWeb({ wasm, offline: { entry: 'index.html' } })],
 })
