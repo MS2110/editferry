@@ -100,6 +100,8 @@ export function databaseName({ project, actor, workspace, task }) {
 // All scope values are fixed for the lifetime of a handle. A host must dispose it on
 // identity/scope change and mount a fresh screen, including clearing its input fields.
 export class TaskSession {
+  #snapshotListeners = new Set()
+
   constructor({ db, client, scope, endpoint, operations, windowMs, isCurrent, rollout }) {
     if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw new Error('Invalid offline window.')
     if (db.database.name !== databaseName(scope))
@@ -143,6 +145,8 @@ export class TaskSession {
     this.denied = true
     this.denialGeneration++
     this.mustMarkDenial = true
+    // Hide the task even if SQLite cannot commit the denial marker.
+    for (const listener of this.#snapshotListeners) listener()
     await this.markDenied()
   }
 
@@ -313,6 +317,29 @@ export class TaskSession {
     const session = await this.readIdentity()
     if (!session) return { access: 'locked', editing: editingState(this.rollout), failure: this.failure }
     return this.db.readTransaction((tx) => readSyncStatus(this, tx, session))
+  }
+
+  onSnapshotChange(listener) {
+    this.assertCurrent()
+    const notify = () => {
+      try {
+        listener()
+      } catch {
+        // An observer cannot interrupt revocation or a rollout update.
+      }
+    }
+    // A snapshot combines these tables with the current lease and identity checks.
+    const stopTables = this.db.onChangeWithCallback(
+      { onChange: notify },
+      { tables: ['editferry_tasks', 'draft', 'access'] },
+    )
+    const stopRollout = this.rollout?.onChange(notify)
+    this.#snapshotListeners.add(notify)
+    return () => {
+      stopTables()
+      stopRollout?.()
+      this.#snapshotListeners.delete(notify)
+    }
   }
 
   async snapshot() {

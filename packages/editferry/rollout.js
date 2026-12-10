@@ -2,6 +2,7 @@
 export class SyncRollout {
   #policy = null
   #readPolicy
+  #listeners = new Set()
 
   constructor({ readPolicy, cached }) {
     if (typeof readPolicy !== 'function') throw new Error('Provide an online rollout check.')
@@ -22,6 +23,12 @@ export class SyncRollout {
       return
     }
     this.#policy = Object.freeze({ enabled: policy.enabled, revision: policy.revision })
+    for (const listener of this.#listeners) listener()
+  }
+
+  onChange(listener) {
+    this.#listeners.add(listener)
+    return () => this.#listeners.delete(listener)
   }
 
   async refresh() {

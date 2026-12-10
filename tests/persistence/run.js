@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 import { build } from 'vite'
@@ -664,6 +665,70 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
         ]),
         ['incompatible', 'Newer proposal', []],
       )
+    },
+  )
+
+  await t.test(
+    'idle pilot stops snapshot reads and responds to task, draft, access, rollout and auth changes',
+    async () => {
+      await run(() => fixture.mountScreen('observed-screen-fixture'))
+      const see = (text) => page.getByText(text, { exact: true }).waitFor({ timeout: 3000 })
+      try {
+        await see('Foreground task')
+        await run(() =>
+          fixture.screen.db.execute('UPDATE ps_data__editferry_tasks SET data = ?', [
+            JSON.stringify({ title: 'Downloaded title', title_version: 2 }),
+          ]),
+        )
+        await see('Downloaded title')
+        const reads = await run(() => fixture.screen.snapshotReads)
+        // Cover several former poll ticks without crossing the app's access revalidation interval.
+        await run(() =>
+          fixture.screen.db.execute("INSERT INTO sync_health (id, synced_at) VALUES ('scope', ?)", [
+            Date.now(),
+          ]),
+        )
+        await delay(1700)
+        assert.equal(await run(() => fixture.screen.snapshotReads), reads)
+
+        await run(() =>
+          fixture.screen.db.execute(
+            "INSERT INTO draft (id, title, status) VALUES ('test-draft', 'Changed draft', 'pending')",
+          ),
+        )
+        await see('Changed draft')
+        await see('Saved on this device')
+        await run(() => fixture.screen.db.execute('DELETE FROM draft'))
+        await see('Downloaded title')
+
+        await run(() => fixture.screen.rollout.update({ enabled: false, revision: 2 }))
+        await see('Editing and uploads are paused. Any pending edit stays on this device.')
+        await run(() => fixture.screen.rollout.update({ enabled: true, revision: 3 }))
+        await see('Reconnect to check access before editing resumes.')
+        await page.getByRole('button', { name: 'Check again' }).click()
+        await page.getByLabel('Task title', { exact: true }).waitFor({ timeout: 3000 })
+
+        const locked = 'Reconnect to verify this device before opening the task.'
+        await run(() =>
+          fixture.screen.db.execute('UPDATE access SET until = ?', [Date.now() + 1000]),
+        )
+        await see(locked)
+        await page.getByRole('button', { name: 'Check again' }).click()
+        await see('Downloaded title')
+
+        await run(() => {
+          fixture.auth = { ...fixture.auth, expires_at: Math.floor(Date.now() / 1000) }
+          fixture.screen.authChanged()
+        })
+        await see(locked)
+        await run(() => {
+          fixture.auth = { ...fixture.auth, expires_at: Math.floor(Date.now() / 1000) + 3600 }
+          fixture.screen.authChanged()
+        })
+        await see('Downloaded title')
+      } finally {
+        await run(() => fixture.screen.unmount())
+      }
     },
   )
 

@@ -2,15 +2,17 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { PilotApp } from '../../examples/shared/PilotApp.jsx'
 import { pilot } from '../../examples/shared/workflow.js'
-import { taskSchema } from 'editferry'
+import { SyncRollout, taskSchema } from 'editferry'
 import { PowerSyncDatabase } from '@powersync/web'
 
-export function mountScreen(fixture) {
+export function mountScreen(fixture, project = 'screen-fixture') {
   const host = document.createElement('main')
   document.body.appendChild(host)
+  let authChanged
   const client = {
     auth: {
       onAuthStateChange(fn) {
+        authChanged = fn
         fn('INITIAL_SESSION', fixture.auth)
         return { data: { subscription: { unsubscribe() {} } } }
       },
@@ -18,13 +20,28 @@ export function mountScreen(fixture) {
     },
     rpc: () => ({ abortSignal: async () => ({ data: true }) }),
   }
+  const rollout = new SyncRollout({
+    cached: { enabled: true, revision: 1 },
+    readPolicy: async () => rollout.policy,
+  })
+  const screen = (fixture.screen = {
+    rollout,
+    snapshotReads: 0,
+    authChanged: () => authChanged('TOKEN_REFRESHED', fixture.auth),
+  })
   function open(dbFilename) {
     const db = new PowerSyncDatabase({ schema: taskSchema, database: { dbFilename, enableMultiTabs: false } })
+    screen.db = db
     db.connect = async () => {
       await db.execute('INSERT OR REPLACE INTO ps_data__editferry_tasks (id,data) VALUES (?,?)', [
         pilot.task,
         JSON.stringify({ title: 'Foreground task', title_version: 1 }),
       ])
+    }
+    const read = db.readTransaction.bind(db)
+    db.readTransaction = (work) => {
+      screen.snapshotReads++
+      return read(work)
     }
     const write = db.writeTransaction.bind(db)
     db.writeTransaction = (work) =>
@@ -35,7 +52,19 @@ export function mountScreen(fixture) {
       })
     return db
   }
-  createRoot(host).render(
-    <PilotApp client={client} open={open} listen={() => () => {}} url="screen-fixture" endpoint="fixture" />,
+  const root = createRoot(host)
+  root.render(
+    <PilotApp
+      client={client}
+      open={open}
+      listen={() => () => {}}
+      url={project}
+      endpoint="fixture"
+      rollout={rollout}
+    />,
   )
+  screen.unmount = () => {
+    root.unmount()
+    host.remove()
+  }
 }

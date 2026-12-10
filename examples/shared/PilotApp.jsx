@@ -172,50 +172,118 @@ function Editor({ handle, row, update }) {
   )
 }
 
-function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closing, taskOperations, rollout }) {
+function TaskScreen({ client, session, scope, endpoint, open, listen, activeActor, closing, taskOperations, rollout }) {
   const [row, setRow] = useState({ access: 'checking' })
   const [connection, setConnection] = useState('')
   const controls = useRef(null)
   useEffect(() => {
-    if (!row.expiresAt) return
-    const expires = setTimeout(() => setRow({ access: 'locked' }), Math.max(0, row.expiresAt - Date.now()))
-    return () => clearTimeout(expires)
-  }, [row.expiresAt])
-  useEffect(() => {
     let current = true
     let foreground = !['background', 'inactive'].includes(AppState.currentState)
+    let appStateVersion = 0
     let checking = false
+    let hiddenForCheck = false
     let generation = 0
     const isCurrent = () => current && activeActor.current === scope.actor
-    let handle, verify, redraw
-    let stop = () => {}
-    let appState
-    async function update() {
-      const version = ++generation
-      const snapshot = await handle.snapshot()
-      if (isCurrent() && foreground && !checking && version === generation) setRow(snapshot)
+    const canRead = () => isCurrent() && foreground && !hiddenForCheck
+    let handle, verify, reading, expires, shown
+    let stopWake, stopChanges
+
+    function show(snapshot) {
+      clearTimeout(expires)
+      const remaining = snapshot.expiresAt == null ? Infinity : snapshot.expiresAt - Date.now()
+      shown = remaining <= 0 ? { access: 'locked', editing: snapshot.editing } : snapshot
+      setRow(shown)
+      if (shown.expiresAt) {
+        expires = setTimeout(() => {
+          // A wall-clock change can fire the timer before its stored deadline.
+          if (canRead() && !expireIfNeeded()) void update()
+        }, remaining)
+      }
     }
+
+    function expireIfNeeded() {
+      if (!shown?.expiresAt || Date.now() < shown.expiresAt) return false
+      generation++
+      show({ access: 'locked', editing: shown.editing })
+      return true
+    }
+
+    function update() {
+      if (!canRead()) return
+      expireIfNeeded()
+      generation++
+      // Read once for a burst of events. If a change arrives during the read,
+      // discard that result and read the newest state before publishing it.
+      reading ??= Promise.resolve().then(async () => {
+        try {
+          while (canRead()) {
+            const version = generation
+            try {
+              const snapshot = await handle.snapshot()
+              if (canRead() && version === generation) show(snapshot)
+            } catch {
+              if (canRead() && version === generation) report()
+            }
+            if (version === generation) break
+          }
+        } finally {
+          reading = null
+        }
+      })
+      return reading
+    }
+
     const report = () => {
       if (!isCurrent() || !foreground) return
-      setRow({ access: 'unavailable' })
+      show({ access: 'unavailable' })
       setConnection(
         'Reopen the original account and browser profile, check free space, and retry. Keep the existing app data for recovery.',
       )
     }
+
     async function check(hide = false) {
-      if (!isCurrent() || !foreground || checking) return
+      if (!isCurrent() || !foreground) return
+      if (hide) {
+        hiddenForCheck = true
+        generation++
+        show({ access: 'checking' })
+      } else {
+        expireIfNeeded()
+      }
+      if (checking) return
       checking = true
-      if (hide) setRow({ access: 'checking' })
+      const version = appStateVersion
       try {
         await handle.refresh()
-        if (isCurrent()) setConnection('')
+        if (isCurrent() && foreground && version === appStateVersion) setConnection('')
       } catch {
-        if (isCurrent()) setConnection('Working from this device. Reconnecting…')
+        if (isCurrent() && foreground && version === appStateVersion)
+          setConnection('Working from this device. Reconnecting…')
       } finally {
         checking = false
-        if (isCurrent() && foreground) await update().catch(report)
+        if (isCurrent() && foreground) {
+          // A check started before the app went to the background may be stale.
+          if (version !== appStateVersion) {
+            void check(true)
+          } else {
+            hiddenForCheck = false
+            void update()
+          }
+        }
       }
     }
+
+    controls.current = null
+    show({ access: 'checking' })
+    const appState = AppState.addEventListener('change', (state) => {
+      const active = state === 'active'
+      if (active === foreground) return
+      foreground = active
+      appStateVersion++
+      generation++
+      show({ access: 'checking' })
+      if (foreground && handle) void check(true)
+    })
     const opening = closing.current
       .then(() => {
         if (!isCurrent()) return
@@ -231,26 +299,22 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
           isCurrent,
         })
         controls.current = { handle, update, check }
-        void check(true)
-        appState = AppState.addEventListener('change', (state) => {
-          foreground = state === 'active'
-          generation++
-          setRow({ access: 'checking' })
-          if (foreground) void check(true)
+        stopChanges = handle.onSnapshotChange(() => {
+          void update()
         })
-        stop = listen(() => void check(true))
+        void check(true)
+        stopWake = listen(() => void check(true))
+        // The app still has to revalidate access. PowerSync reports local data changes.
         verify = setInterval(() => void check(), 10000)
-        redraw = setInterval(() => {
-          if (foreground && !checking) void update().catch(report)
-        }, 500)
       })
       .catch(report)
     return () => {
       current = false
-      stop()
+      stopChanges?.()
+      stopWake?.()
       appState?.remove()
       clearInterval(verify)
-      clearInterval(redraw)
+      clearTimeout(expires)
       closing.current = opening.then(() => handle?.close()).catch(report)
     }
   }, [
@@ -267,6 +331,9 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
     taskOperations,
     rollout,
   ])
+  useEffect(() => {
+    void controls.current?.update()
+  }, [session.access_token, session.expires_at])
   return (
     <>
       {row.access === 'open' && row.status !== 'loading' ? (
@@ -385,7 +452,8 @@ export function PilotApp({ url, client, endpoint, open, listen, taskOperations =
               </>
             ) : (
               <TaskScreen
-                key={databaseName(selected)}
+                key={databaseName(selected) + ':' + session.user.last_sign_in_at}
+                session={session}
                 scope={selected}
                 {...{ client, endpoint, open, listen, activeActor, closing, taskOperations, rollout }}
               />
