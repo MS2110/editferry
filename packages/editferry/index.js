@@ -249,6 +249,8 @@ export class TaskSession {
     await this.db.connect({
       powerSyncEndpoint: this.endpoint,
       retryDelayMs: 5000,
+      // A task allows one pending rename. Let its next queue notification run promptly.
+      crudUploadThrottleMs: 250,
       params: { workspace: this.scope.workspace, task: this.scope.task },
       authenticator: { resolveCredentials: async () => (await this.identity()).access_token },
       upload: async () => {

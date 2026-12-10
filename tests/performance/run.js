@@ -10,10 +10,12 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 import { build } from 'vite'
 import { backend } from './backend.js'
-import { observe } from './observe.js'
+import { observe, uploadStages } from './observe.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const web = path.resolve(here, '../../examples/web')
+const uploadProfile = process.argv.includes('--upload-profile')
+const modes = uploadProfile ? ['engine-default', 'enabled'] : ['direct', 'enabled']
 const pairs = 6
 const renames = 4
 const apiDelayMs = 100
@@ -25,13 +27,17 @@ const cleanup = [() => rm(dir, { recursive: true, force: true })]
 async function buildClient(mode, origin) {
   const outDir = path.join(dir, mode)
   const direct = path.join(here, 'direct.js')
+  const alias = {}
+  if (mode === 'direct') Object.assign(alias, { editferry: direct, '@powersync/web': direct })
+  if (uploadProfile) alias.editferry = path.join(here, 'profile-session.js')
   await build({
     root: web,
     configFile: path.join(web, 'vite.config.js'),
     envFile: false,
     logLevel: 'error',
-    resolve: { alias: mode === 'direct' ? { editferry: direct, '@powersync/web': direct } : {} },
+    resolve: { alias },
     define: {
+      'import.meta.env.USE_ENGINE_DEFAULT': mode === 'engine-default',
       'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(origin),
       'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('loopback-fixture'),
       'import.meta.env.VITE_POWERSYNC_URL': JSON.stringify(origin + '/powersync'),
@@ -43,6 +49,7 @@ async function buildClient(mode, origin) {
 
 async function startGateway({ restPort, syncPort }) {
   let mode = 'direct'
+  const requests = []
   const routes = [
     ['/rest/v1', restPort],
     ['/powersync', syncPort],
@@ -51,6 +58,7 @@ async function startGateway({ restPort, syncPort }) {
     const url = new URL(req.url, 'http://127.0.0.1')
     const route = routes.find(([prefix]) => url.pathname.startsWith(prefix + '/'))
     if (route) {
+      if (uploadProfile) requests.push(url.pathname)
       // Model a fixed request transit time, including stream establishment, just once per request.
       await delay(apiDelayMs)
       if (res.destroyed) return
@@ -90,6 +98,7 @@ async function startGateway({ restPort, syncPort }) {
     return new Promise((resolve) => server.close(resolve))
   })
   return {
+    requests,
     origin: 'http://127.0.0.1:' + server.address().port,
     use: (name) => {
       mode = name
@@ -139,6 +148,8 @@ async function trial(mode, pair, { session, sql }, gateway) {
     await button('Open task').click()
     await page.waitForFunction(() => window.timings.reopened)
     const reopen = await page.evaluate(() => timings.reopened - timings.open)
+    const requestStart = gateway.requests.length
+    const burstStart = performance.now()
     for (let edit = 1; edit <= renames; edit++) {
       const title = 'Review task brief · revision ' + (edit + 1)
       await prepare(title)
@@ -171,8 +182,32 @@ async function trial(mode, pair, { session, sql }, gateway) {
             .map(([start, end]) => end - start),
         }
       })
+      if (uploadProfile) {
+        const stages = await page.evaluate(uploadStages)
+        assert.ok(Object.values(stages).every(Number.isFinite), 'Incomplete upload timings')
+        Object.assign(sample, stages)
+      }
       samples.push(sample)
       assert.deepEqual(await state(), { title, title_version: edit + 1, receipts: before.receipts + edit })
+    }
+
+    let traffic
+    if (uploadProfile) {
+      // Allow the last checkpoint and any trailing queue notification to finish before measuring idle.
+      const burstMs = performance.now() - burstStart
+      const burstEnd = gateway.requests.length
+      await delay(1500)
+      const idleStart = gateway.requests.length
+      const scans = await page.evaluate(() => timings.queueScans)
+      assert.ok(scans > 0, 'Expected the profiler to observe the real upload queue')
+      await delay(5000)
+      traffic = {
+        burstMs,
+        activeRequests: gateway.requests.slice(requestStart, burstEnd),
+        drainRequests: gateway.requests.slice(burstEnd, idleStart),
+        idleRequests: gateway.requests.slice(idleStart),
+        idleQueueScans: (await page.evaluate(() => timings.queueScans)) - scans,
+      }
     }
 
     const offlineTitle = 'Review revised brief offline'
@@ -181,7 +216,7 @@ async function trial(mode, pair, { session, sql }, gateway) {
     await prepare(offlineTitle)
     await button('Save title').click()
     let offlineNotice = null
-    if (mode === 'enabled') {
+    if (mode !== 'direct') {
       await page.waitForFunction(() => timings.pending)
       offlineNotice = await page.evaluate(() => timings.pending - timings.save)
     } else {
@@ -190,7 +225,7 @@ async function trial(mode, pair, { session, sql }, gateway) {
     assert.deepEqual(await state(), online)
     await context.close()
     await launch(true)
-    if (mode === 'enabled') {
+    if (mode !== 'direct') {
       await page.getByText(offlineTitle, { exact: true }).waitFor()
       await page.getByText('Saved on this device', { exact: true }).waitFor()
       await context.setOffline(false)
@@ -206,7 +241,8 @@ async function trial(mode, pair, { session, sql }, gateway) {
         .waitFor()
       assert.deepEqual(await state(), online)
     }
-    return { mode, pair, ...startup, reopen, samples, offlineNotice, browser: context.browser().version() }
+    const browser = context.browser().version()
+    return { mode, pair, ...startup, reopen, samples, traffic, offlineNotice, browser }
   } finally {
     await context?.close()
   }
@@ -222,24 +258,30 @@ function distribution(values) {
 try {
   const services = await backend(dir, cleanup)
   const gateway = await startGateway(services)
-  for (const mode of ['direct', 'enabled']) await buildClient(mode, gateway.origin)
+  for (const mode of modes) await buildClient(mode, gateway.origin)
   const trials = []
   for (let pair = 1; pair <= pairs; pair++) {
-    for (const mode of pair % 2 ? ['direct', 'enabled'] : ['enabled', 'direct']) {
+    for (const mode of pair % 2 ? modes : [...modes].reverse()) {
       console.error(`Pair ${pair}/${pairs} ${mode}`)
       trials.push(await trial(mode, pair, services, gateway))
     }
   }
   const summary = {}
-  for (const mode of ['direct', 'enabled']) {
+  for (const mode of modes) {
     const rows = trials.filter((row) => row.mode === mode)
     const edits = rows.flatMap((row) => row.samples)
+    const timings = ['deviceNotice', 'serverResponse', 'syncedScreen']
+    if (uploadProfile) {
+      timings.push(
+        'commit', 'queue', 'prepareAccess', 'access', 'reserve', 'write', 'acknowledge', 'projection', 'render',
+      )
+    }
     summary[mode] = Object.fromEntries([
       ...['shell', 'firstRead', 'reopen', 'offlineNotice'].map((key) => [
         key,
         distribution(rows.map((r) => r[key])),
       ]),
-      ...['deviceNotice', 'serverResponse', 'syncedScreen'].map((key) => [
+      ...timings.map((key) => [
         key,
         distribution(edits.map((e) => e[key])),
       ]),
