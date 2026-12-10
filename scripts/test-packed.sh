@@ -21,7 +21,9 @@ git -c advice.detachedHead=false checkout --quiet --detach "$revision"
 npm ci --no-audit --no-fund
 npm ci --prefix tests/live --no-audit --no-fund
 if [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
-  ./node_modules/.bin/playwright-core install --only-shell chromium
+  # A disposable checkout must never prune another project's installed browsers.
+  export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/editferry/browsers}"
+  PLAYWRIGHT_SKIP_BROWSER_GC=1 ./node_modules/.bin/playwright-core install --only-shell chromium
 fi
 
 archive=$(npm pack --silent --workspace editferry --pack-destination "$scratch")
