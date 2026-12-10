@@ -30,11 +30,12 @@ const mobileBrowser = mode === '--mobile-browser' && process.argv.length === 3
 const fullOutage = mode === '--mobile-outage'
 const mobileRenewal = (mode === '--mobile-renewal' || fullOutage) && process.argv.length === 3
 const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root) : null
-if (mode && !upgrade && !mobileBrowser && !mobileRenewal && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
-  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile-renewal | --mobile-outage | --mobile android|ios <device or simulator ID>]')
+const taskScale = mode === '--task-scale' && process.argv.length === 3
+if (mode && !upgrade && !mobileBrowser && !mobileRenewal && !taskScale && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
+  throw new Error('Usage: node tests/live/run.js [--upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --mobile android|ios <device or simulator ID>]')
 }
-if ((mobile || mobileBrowser || mobileRenewal) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
-  throw new Error('The mobile pilot scenarios use the RPC transport. Run desktop and Edge checks separately.')
+if ((mobile || mobileBrowser || mobileRenewal || taskScale) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
+  throw new Error('This scenario uses the RPC transport. Run desktop and Edge checks separately.')
 }
 const mobileTools = path.join(root, 'tests/live/.mobile-tools')
 const dir = await mkdtemp(path.join(tmpdir(), 'editferry-test-'))
@@ -314,9 +315,10 @@ async function setup() {
   await mkdir(path.join(dir, '.probes'))
   await startPowerSync()
   if (upgrade) await waitForActiveConfig(syncOrigin, upgrade.token, upgrade.rules)
-  console.log('PowerSync is ready. Building the test clients.')
+  const progress = taskScale ? console.error : console.log
+  progress('PowerSync is ready. Building the test clients.')
   const web = path.join(root, mobileRenewal ? 'tests/live/mobile/renewal' : 'examples/web')
-  const webConfig = mobileRenewal ? 'examples/web/vite.config.js' : 'tests/live/web-config.js'
+  const webConfig = mobileRenewal || taskScale ? 'examples/web/vite.config.js' : 'tests/live/web-config.js'
   const build = child(
     process.execPath,
     [
@@ -349,7 +351,7 @@ async function account() {
   const pass = randomBytes(30).toString('hex')
   const { data, error } = await client.auth.signUp({ email, password: pass })
   if (error || !data.session) throw new Error('Could not provision local test account.')
-  return { email, pass, id: data.user.id, token: data.session.access_token }
+  return { email, pass, id: data.user.id, token: data.session.access_token, session: data.session }
 }
 
 async function browser(profile, offline = false, beforeLoad) {
@@ -372,6 +374,10 @@ async function browser(profile, offline = false, beforeLoad) {
   await page.goto(origin)
   return { context, page }
 }
+async function closeBrowser(context) {
+  await context.close()
+  browsers.delete(context)
+}
 async function login(page, who) {
   await page.getByLabel('Email', { exact: true }).fill(who.email)
   await page.getByLabel('Password', { exact: true }).fill(who.pass)
@@ -384,7 +390,7 @@ async function rename(page, title) {
 }
 
 // Inspect the completed download independently of the screen and local schema.
-async function downloadedRows(who, workspace) {
+async function downloadedRows(who, workspace, task = pilot.task) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
@@ -397,12 +403,18 @@ async function downloadedRows(who, workspace) {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        parameters: { workspace, task: pilot.task },
+        parameters: { workspace, task },
         raw_data: true,
         streams: { include_defaults: true, subscriptions: [] },
       }),
     })
-    assert.equal(response.status, 200)
+    if (!response.ok) {
+      const body = await response.text()
+      const code = body.match(/\bPSYNC_[A-Z0-9_]+\b/)?.[0]
+      const limit = body.match(/Too many (?:parameter query results|buckets: \d+) \(limit of \d+\)|Attempted to fetch \d+ lookups at once, a maximum of \d+ lookups are allowed\./)?.[0]
+      throw Object.assign(new Error(`PowerSync download returned HTTP ${response.status}${code ? ` (${code})` : ''}`),
+        { code, status: response.status, limit })
+    }
     const rows = []
     let buffer = ''
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
@@ -777,11 +789,12 @@ try {
   } else if (upgrade) {
     await upgradeScenario({
       sql, pilot, account, seedTask, taskState, browser, login, rename, see, expectLocalTitle,
-      downloadedRows, titleRows, upgradePowerSync, closeBrowser: async (context) => {
-        await context.close()
-        browsers.delete(context)
-      },
+      downloadedRows, titleRows, upgradePowerSync, closeBrowser,
     })
+  } else if (taskScale) {
+    const { runTaskScale } = await import('../performance/task-scale.js')
+    await runTaskScale({ account, browser, closeBrowser, downloadedRows, expectTitleDownload, rename,
+      renamePath, seedTask, sql, taskState })
   } else await scenarios()
   if (useEdge) await checkEdgeRename({ origin, publicKey, sql, account })
 } finally {
