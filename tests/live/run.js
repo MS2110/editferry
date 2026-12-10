@@ -29,7 +29,7 @@ const mobile = mode === '--mobile'
 const mobileBrowser = mode === '--mobile-browser' && process.argv.length === 3
 const fullOutage = mode === '--mobile-outage'
 const mobileRenewal = (mode === '--mobile-renewal' || fullOutage) && process.argv.length === 3
-const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root) : null
+const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root, process.env.EDITFERRY_UPGRADE_FROM) : null
 const taskScale = mode === '--task-scale' && process.argv.length === 3
 if (mode && !upgrade && !mobileBrowser && !mobileRenewal && !taskScale && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
   throw new Error('Usage: node tests/live/run.js [--upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --mobile android|ios <device or simulator ID>]')

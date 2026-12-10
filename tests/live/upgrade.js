@@ -4,11 +4,11 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { verifyDownloadScope } from 'editferry/testing'
 
-const previous = '4c841040b09900d42d262b77b00745f75641c162'
 const migrationDir = 'supabase/migrations/'
 
-export function priorPilot(root) {
+export function priorPilot(root, revision = '4c841040b09900d42d262b77b00745f75641c162') {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
+  const previous = git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim()
   const files = git('ls-tree', '-r', '--name-only', previous, '--', migrationDir).trim().split('\n')
   return {
     migrations: new Map(files.map((file) => [file.slice(migrationDir.length), git('show', `${previous}:${file}`)])),
