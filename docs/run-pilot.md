@@ -60,6 +60,22 @@ The function reads the project's built-in `SUPABASE_URL` and default publishable
 
 For a packaged desktop release, repeat the full quit and offline launch from the installed executable with its persistent app profile. Record the OS, client build, package version, service configuration and outcome alongside the mobile and web results.
 
+## Run from a fresh checkout
+
+Clone the public repository and check out the pilot branch. On December 10 the shared server ran the commands below from a fresh clone of `fdd5f9a`. Both release bundles built, and the two-browser test passed. Square Control reported that this checkout had no registered preview, so the test used the isolated backend described above.
+
+```sh
+git clone --branch prototype/offline-task-title https://github.com/MS2110/editferry.git
+cd editferry
+npm ci
+npm ci --prefix tests/live
+npm test
+npm run build:web
+npm run bundle:mobile
+# Set the three executable paths listed under “Reproduce the checks”.
+node tests/live/run.js
+```
+
 ## Verification record · December 10, 2026
 
 The isolated run used PostgreSQL 17.12, Supabase Auth 2.198.0, PostgREST 16.6, PowerSync Service 1.29.1 and the PowerSync web SDK 2.7.2. Two Chromium 153 profiles used independent on-disk databases. The test stopped the first browser process, relaunched its profile with network access disabled and read its pending title. After the gateway dropped the successful write response, retry left the database at revision 2 with exactly one receipt. The other profile displayed the new title.
