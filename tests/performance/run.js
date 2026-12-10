@@ -1,0 +1,273 @@
+// Run from any directory. All services, browser profiles and production-mode builds are disposable.
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer, request } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+import { build } from 'vite'
+import { backend } from './backend.js'
+import { observe } from './observe.js'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const web = path.resolve(here, '../../examples/web')
+const pairs = 6
+const renames = 4
+const apiDelayMs = 100
+const viewport = { width: 1280, height: 800 }
+const firstTitle = 'Review task brief'
+const dir = await mkdtemp(path.join(os.tmpdir(), 'editferry-perf-'))
+const cleanup = [() => rm(dir, { recursive: true, force: true })]
+
+async function buildClient(mode, origin) {
+  const outDir = path.join(dir, mode)
+  const direct = path.join(here, 'direct.js')
+  await build({
+    root: web,
+    configFile: path.join(web, 'vite.config.js'),
+    envFile: false,
+    logLevel: 'error',
+    resolve: { alias: mode === 'direct' ? { editferry: direct, '@powersync/web': direct } : {} },
+    define: {
+      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(origin),
+      'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('loopback-fixture'),
+      'import.meta.env.VITE_POWERSYNC_URL': JSON.stringify(origin + '/powersync'),
+      'import.meta.env.VITE_EDITFERRY_RENAME_TRANSPORT': JSON.stringify('rpc'),
+    },
+    build: { outDir, emptyOutDir: true },
+  })
+}
+
+async function startGateway({ restPort, syncPort }) {
+  let mode = 'direct'
+  const routes = [
+    ['/rest/v1', restPort],
+    ['/powersync', syncPort],
+  ]
+  async function serve(req, res) {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    const route = routes.find(([prefix]) => url.pathname.startsWith(prefix + '/'))
+    if (route) {
+      // Model a fixed request transit time, including stream establishment, just once per request.
+      await delay(apiDelayMs)
+      if (res.destroyed) return
+      const [prefix, port] = route
+      const forward = request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: url.pathname.slice(prefix.length) + url.search,
+          method: req.method,
+          headers: req.headers,
+        },
+        (response) => {
+          res.writeHead(response.statusCode, response.headers)
+          response.pipe(res)
+        },
+      )
+      forward.on('error', () => res.destroy())
+      res.on('close', () => forward.destroy())
+      req.pipe(forward)
+    } else {
+      const dist = path.join(dir, mode)
+      const file = path.resolve(dist, '.' + (url.pathname === '/' ? '/index.html' : url.pathname))
+      if (!file.startsWith(dist + path.sep)) return res.writeHead(404).end()
+      const type = { '.js': 'application/javascript', '.html': 'text/html', '.wasm': 'application/wasm' }
+      const bytes = await readFile(file)
+      res
+        .writeHead(200, { 'content-type': type[path.extname(file)] || 'application/octet-stream' })
+        .end(bytes)
+    }
+  }
+  const server = createServer((req, res) => serve(req, res).catch(() => res.writeHead(404).end()))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  cleanup.push(() => {
+    server.closeAllConnections()
+    return new Promise((resolve) => server.close(resolve))
+  })
+  return {
+    origin: 'http://127.0.0.1:' + server.address().port,
+    use: (name) => {
+      mode = name
+    },
+  }
+}
+
+async function trial(mode, pair, { session, sql }, gateway) {
+  gateway.use(mode)
+  await sql.query('UPDATE editferry_tasks SET title=$1,title_version=1', [firstTitle])
+  const state = async () =>
+    (
+      await sql.query(`SELECT title, title_version,
+    (SELECT count(*)::int FROM editferry_private.rename_receipts) AS receipts FROM editferry_tasks`)
+    ).rows[0]
+  const before = await state()
+  const profile = path.join(dir, mode + '-' + pair)
+  let context, page
+  async function launch(offline = false) {
+    context = await chromium.launchPersistentContext(profile, {
+      executablePath: process.env.EDITFERRY_CHROMIUM || undefined,
+      viewport,
+      headless: true,
+      offline,
+      deviceScaleFactor: 1,
+      args: ['--disable-background-networking'],
+    })
+    page = context.pages()[0]
+    page.setDefaultTimeout(30000)
+    await page.addInitScript(observe, { session, firstTitle })
+    await page.goto(gateway.origin)
+  }
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  async function prepare(title) {
+    await page.evaluate((value) => {
+      window.timings.expected = value
+    }, title)
+    await page.getByLabel('Task title', { exact: true }).fill(title)
+  }
+  const samples = []
+  try {
+    await launch()
+    await page.waitForFunction(() => window.timings.read)
+    const startup = await page.evaluate(() => ({ shell: timings.shell, firstRead: timings.read }))
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    await button('Change workspace or task').click()
+    await button('Open task').click()
+    await page.waitForFunction(() => window.timings.reopened)
+    const reopen = await page.evaluate(() => timings.reopened - timings.open)
+    for (let edit = 1; edit <= renames; edit++) {
+      const title = 'Review task brief · revision ' + (edit + 1)
+      await prepare(title)
+      const rpc = (req) => new URL(req.url()).pathname === '/rest/v1/rpc/editferry_rename_task'
+      const [sent] = await Promise.all([page.waitForRequest(rpc), button('Save title').click()])
+      // Interact with the real support panel while the rename request is outstanding.
+      await page.getByRole('button', { name: /^(Show|Hide) sync details$/ }).click({ force: true })
+      const response = await sent.response()
+      assert.equal(response?.status(), 200)
+      await response.finished()
+      await page.waitForFunction(() => timings.synced && timings.detailsRendered)
+      const sample = await page.evaluate(() => {
+        const { save, pending, synced, frames, detailsClick, detailsRendered } = timings
+        const resource = performance
+          .getEntriesByType('resource')
+          .filter(
+            (entry) => entry.name.endsWith('/rest/v1/rpc/editferry_rename_task') && entry.startTime >= save,
+          )
+          .at(-1)
+        if (!resource?.responseEnd) throw Error('Missing completed rename request timing')
+        const ack = resource.responseEnd
+        return {
+          deviceNotice: pending ? pending - save : null,
+          serverResponse: ack - save,
+          syncedScreen: synced - save,
+          detailsDuringRequest: detailsClick >= resource.startTime && detailsClick <= ack,
+          detailsRender: detailsRendered - detailsClick,
+          frameGaps: frames
+            .filter(([start, end]) => start < synced && end > save)
+            .map(([start, end]) => end - start),
+        }
+      })
+      samples.push(sample)
+      assert.deepEqual(await state(), { title, title_version: edit + 1, receipts: before.receipts + edit })
+    }
+
+    const offlineTitle = 'Review revised brief offline'
+    const online = await state()
+    await context.setOffline(true)
+    await prepare(offlineTitle)
+    await button('Save title').click()
+    let offlineNotice = null
+    if (mode === 'enabled') {
+      await page.waitForFunction(() => timings.pending)
+      offlineNotice = await page.evaluate(() => timings.pending - timings.save)
+    } else {
+      await page.getByText('Cannot deliver the task edit.', { exact: true }).waitFor()
+    }
+    assert.deepEqual(await state(), online)
+    await context.close()
+    await launch(true)
+    if (mode === 'enabled') {
+      await page.getByText(offlineTitle, { exact: true }).waitFor()
+      await page.getByText('Saved on this device', { exact: true }).waitFor()
+      await context.setOffline(false)
+      await page.getByText('Synced', { exact: true }).waitFor()
+      assert.deepEqual(await state(), {
+        title: offlineTitle,
+        title_version: online.title_version + 1,
+        receipts: online.receipts + 1,
+      })
+    } else {
+      await page
+        .getByText('Reconnect to verify this device before opening the task.', { exact: true })
+        .waitFor()
+      assert.deepEqual(await state(), online)
+    }
+    return { mode, pair, ...startup, reopen, samples, offlineNotice, browser: context.browser().version() }
+  } finally {
+    await context?.close()
+  }
+}
+
+function distribution(values) {
+  const ordered = values.filter(Number.isFinite).sort((a, b) => a - b)
+  const quantile = (q) =>
+    ordered.length ? Number(ordered[Math.ceil(q * ordered.length) - 1].toFixed(1)) : null
+  return { n: ordered.length, p50: quantile(0.5), p95: quantile(0.95) }
+}
+
+try {
+  const services = await backend(dir, cleanup)
+  const gateway = await startGateway(services)
+  for (const mode of ['direct', 'enabled']) await buildClient(mode, gateway.origin)
+  const trials = []
+  for (let pair = 1; pair <= pairs; pair++) {
+    for (const mode of pair % 2 ? ['direct', 'enabled'] : ['enabled', 'direct']) {
+      console.error(`Pair ${pair}/${pairs} ${mode}`)
+      trials.push(await trial(mode, pair, services, gateway))
+    }
+  }
+  const summary = {}
+  for (const mode of ['direct', 'enabled']) {
+    const rows = trials.filter((row) => row.mode === mode)
+    const edits = rows.flatMap((row) => row.samples)
+    summary[mode] = Object.fromEntries([
+      ...['shell', 'firstRead', 'reopen', 'offlineNotice'].map((key) => [
+        key,
+        distribution(rows.map((r) => r[key])),
+      ]),
+      ...['deviceNotice', 'serverResponse', 'syncedScreen'].map((key) => [
+        key,
+        distribution(edits.map((e) => e[key])),
+      ]),
+      [
+        'detailsRender',
+        distribution(edits.filter((e) => e.detailsDuringRequest).map((e) => e.detailsRender)),
+      ],
+      ['frameGap', distribution(edits.flatMap((e) => e.frameGaps))],
+    ])
+  }
+  console.log(
+    JSON.stringify(
+      {
+        node: process.version,
+        browser: trials[0].browser,
+        cpu: os.cpus()[0].model,
+        platform: os.platform() + ' ' + os.release(),
+        viewport,
+        pairs,
+        renames,
+        apiDelayMs,
+        summary,
+        trials,
+      },
+      null,
+      2,
+    ),
+  )
+} finally {
+  for (const dispose of cleanup.reverse()) await dispose()
+}

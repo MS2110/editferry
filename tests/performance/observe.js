@@ -1,0 +1,45 @@
+// Runs before app code. Sample matching DOM states at rendering opportunities in both arms.
+export function observe({ session, firstTitle }) {
+  if (location.protocol !== 'http:') return
+  localStorage.setItem('sb-127-auth-token', JSON.stringify(session))
+  const timings = (window.timings = { frames: [], firstTitle })
+  let previous
+  document.addEventListener(
+    'click',
+    (event) => {
+      const button = event.target.closest('button,[role="button"]')?.textContent
+      if (button === 'Open task') timings.open = event.timeStamp
+      if (button === 'Save title') {
+        timings.save = event.timeStamp
+        delete timings.pending
+        delete timings.synced
+        delete timings.detailsClick
+        delete timings.detailsRendered
+      }
+      if (button === 'Show sync details' || button === 'Hide sync details') {
+        timings.detailsClick = event.timeStamp
+        timings.nextButton = button === 'Show sync details' ? 'Hide sync details' : 'Show sync details'
+      }
+    },
+    true,
+  )
+  function sample() {
+    const now = performance.now()
+    const content = document.getElementById('root')?.textContent || ''
+    const input = document.querySelector('input[aria-label="Task title"]')
+    if (!timings.shell && content.includes('My tasks')) timings.shell = now
+    if (!timings.read && input?.value === firstTitle) timings.read = now
+    if (timings.open && !timings.reopened && input?.value === firstTitle) timings.reopened = now
+    if (timings.save && timings.expected && content.includes(timings.expected)) {
+      if (!timings.pending && content.includes('Saved on this device')) timings.pending = now
+      if (!timings.synced && content.includes('Synced') && input?.value === timings.expected)
+        timings.synced = now
+    }
+    if (timings.detailsClick && !timings.detailsRendered && content.includes(timings.nextButton))
+      timings.detailsRendered = now
+    if (previous != null) timings.frames.push([previous, now])
+    previous = now
+    requestAnimationFrame(sample)
+  }
+  requestAnimationFrame(sample)
+}
