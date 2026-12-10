@@ -20,7 +20,7 @@ To try the alpha from another app, follow the [package integration example](docs
 
 For tested versions, safe upgrades and release decisions, see the [alpha operating guide](docs/alpha-operations.md). To pause editing for a group or check the status of an unsent edit, use the [support guide](docs/sync-controls.md).
 
-From the repository root, run `npm ci` and `npm test` for the permission and retry checks. The live browser test also drops a successful server response, restarts a browser process offline and checks the title on a second device profile.
+From a full clone of the pilot branch, run `npm run test:local` with Node 24 on Linux x64 or Apple silicon macOS. It builds the package from the latest local commit, starts a disposable backend, saves an edit, closes and reopens Chromium offline, and checks that a second browser receives exactly one change after reconnect. The first run downloads the test tools. For the shorter permission and retry checks, run `npm ci` and `npm test`. [Local test requirements](docs/run-pilot.md#reproduce-the-checks)
 
 ## Design goals
 

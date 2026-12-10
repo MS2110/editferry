@@ -4,13 +4,25 @@ set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 revision=$(git -C "$root" rev-parse --verify "${1:-HEAD}^{commit}")
+node -e 'if (Number(process.versions.node.split(".")[0]) < 24) { console.error("Use Node 24 or later for the local pilot tests."); process.exit(1) }'
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+# Keep existing test installations usable. A fresh machine only needs the public binaries.
+auth_bin=${EDITFERRY_AUTH_BIN:-$(command -v auth || true)}
+rest_bin=${EDITFERRY_POSTGREST_BIN:-$(command -v postgrest || true)}
+if [[ -z "$auth_bin" || -z "$rest_bin" ]]; then
+  bash "$root/tests/live/mobile/install-tools.sh" --backend-only "$scratch/backend"
+fi
+export EDITFERRY_AUTH_BIN=${auth_bin:-$scratch/backend/auth}
+export EDITFERRY_POSTGREST_BIN=${rest_bin:-$scratch/backend/postgrest}
 git clone --quiet --no-checkout --local "$root" "$scratch/checkout"
 cd "$scratch/checkout"
 git -c advice.detachedHead=false checkout --quiet --detach "$revision"
 npm ci --no-audit --no-fund
 npm ci --prefix tests/live --no-audit --no-fund
+if [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
+  ./node_modules/.bin/playwright-core install --only-shell chromium
+fi
 
 archive=$(npm pack --silent --workspace editferry --pack-destination "$scratch")
 # Keep the locked dependency tree. Replace its workspace link with the packed files.

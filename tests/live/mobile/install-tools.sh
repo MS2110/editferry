@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-tools_dir=$(cd "$(dirname "$0")/.." && pwd)/.mobile-tools
+case "$#:${1:-}" in
+  0:) tools_dir=$(cd "$(dirname "$0")/.." && pwd)/.mobile-tools ;;
+  2:--backend-only) tools_dir=$2 ;;
+  *) echo 'Usage: install-tools.sh [--backend-only DIRECTORY]' >&2; exit 2 ;;
+esac
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64)
     driver=uiautomator2@10.7.1
@@ -17,7 +21,7 @@ case "$(uname -s)/$(uname -m)" in
     rest_file=postgrest-v16.6-macos-aarch64.tar.xz
     rest_sha=8cde0b4272939cf2f7c8e081068a41e9da4335bfd1d7c94716772a4ee4b324d4
     ;;
-  *) echo 'Use Linux x86_64 for Android or Apple silicon macOS for iOS.' >&2; exit 1 ;;
+  *) echo 'The pinned test binaries are available for Linux x86_64 and Apple silicon macOS.' >&2; exit 1 ;;
 esac
 
 mkdir -p "$tools_dir"
@@ -34,6 +38,11 @@ download() {
 }
 download https://github.com/supabase/auth/releases/download/v2.198.0 "$auth_file" "$auth_sha"
 download https://github.com/PostgREST/postgrest/releases/download/v16.6 "$rest_file" "$rest_sha"
+if [[ ${1:-} == --backend-only ]]; then
+  test -x "$tools_dir/auth"
+  test -x "$tools_dir/postgrest"
+  exit 0
+fi
 if [[ "$driver" == xcuitest@* ]]; then
   # This is the WebDriverAgent version bundled with XCUITest driver 13.9.1.
   download 'https://github.com/appium/appium-ios/releases/download/appium-webdriveragent%4017.2.1' \
