@@ -55,6 +55,7 @@ export async function runMobileRestart(fixture) {
     assert.deepEqual(await taskState(), synced)
     console.log('PASS dropped reply, successful retry, one receipt and second-client delivery')
 
+    await ui.see('Task title')
     setOffline(true)
     const privateTitle = 'Pending for the original account'
     await savePendingTitle(ui, privateTitle)

@@ -20,6 +20,7 @@ export async function runMobileAccess({
   await ui.see(before.title)
   await ui.see('Synced')
   await expectPeerTitle(before.title, before.title_version)
+  await ui.see('Task title')
 
   const proposal = 'Offline title proposal'
   await setOffline(true)

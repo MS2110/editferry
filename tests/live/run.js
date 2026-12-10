@@ -555,6 +555,8 @@ async function scenarios() {
   assert.deepEqual(receipt.rows, [{ operation: operationId, status: 'synced' }])
   console.log('PASS reconnect, lost acknowledgement and second-device delivery')
 
+  // The next offline edit starts from the revision downloaded by this device.
+  await expectLocalTitle(phone.page, 'Saved offline', 2)
   await phone.context.setOffline(true)
   await rename(phone.page, 'Phone proposal')
   await see(phone.page, 'Saved on this device')
