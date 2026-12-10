@@ -10,6 +10,7 @@ on:
       - 'packages/editferry/**'
       - 'tests/live/mobile/**'
       - 'tests/live/run.js'
+      - 'tests/live/ready.js'
       - 'supabase/migrations/**'
       - 'powersync/**'
       - 'package-lock.json'
@@ -81,6 +82,4 @@ jobs:
             if (!device) throw new Error("iPhone 17 with iOS 26.2 is missing from this runner image.");
             console.log(device.udid);
           ')
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
           node tests/live/run.js --mobile ios "$udid"

@@ -63,7 +63,7 @@ To run the Linux desktop check, install the desktop dependencies above and use `
 
 ## Run the installed mobile restart test
 
-Use a clean development machine with Node 24.15 or later in the Node 24 series and one booted emulator or simulator. Leave the app in the foreground during the test.
+Use a clean development machine with Node 24.15 or later in the Node 24 series and a booted Android emulator or an available iPhone simulator. Leave the app in the foreground during the test.
 
 | Target | Native tools |
 | --- | --- |
@@ -81,7 +81,7 @@ npx playwright-core install chromium
 
 On Apple silicon, the installer also verifies and unpacks Appium’s iPhone simulator test driver. The test uses this prebuilt driver when it connects to the installed app. [Appium’s setup guide](https://appium.github.io/appium-xcuitest-driver/latest/guides/run-prebuilt-wda/)
 
-On a clean Linux machine, use `npx playwright-core install --with-deps chromium` to install Chromium's system libraries too. Get the target ID with `adb devices` or `xcrun simctl list devices booted`. Run the matching command, using your emulator serial or setting `simulator_udid` to your simulator's UDID.
+On a clean Linux machine, use `npx playwright-core install --with-deps chromium` to install Chromium's system libraries too. Get the target ID with `adb devices` or `xcrun simctl list devices available`. The iOS runner starts the selected simulator after the test backend is ready and the release has built. Run the matching command, using your emulator serial or setting `simulator_udid` to your simulator's UDID.
 
 ```sh
 node tests/live/run.js --mobile android emulator-5554

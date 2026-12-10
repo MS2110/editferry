@@ -18,10 +18,10 @@ export async function mobileTarget(platform, id) {
     assert.ok(['x86_64', 'arm64-v8a'].includes(abi), 'Choose a 64-bit Android emulator.')
     return { id, adb, abi }
   }
-  assert.match(id, /^[\da-f-]{36}$/i, 'Choose a running iPhone simulator UDID from simctl list.')
-  const sim = (...args) => shell('xcrun', ['simctl', ...args], 180000)
-  const { devices } = JSON.parse(await sim('list', 'devices', 'booted', '--json'))
-  assert.ok(Object.values(devices).flat().some((d) => d.udid === id && d.state === 'Booted'), 'Boot the iOS simulator first.')
+  assert.match(id, /^[\da-f-]{36}$/i, 'Choose an available iPhone simulator UDID from simctl list.')
+  const sim = (...args) => shell('xcrun', ['simctl', ...args], args[0] === 'bootstatus' ? 600_000 : 180_000)
+  const { devices } = JSON.parse(await sim('list', 'devices', 'available', '--json'))
+  assert.ok(Object.values(devices).flat().some((d) => d.udid === id), 'The selected iOS simulator is unavailable.')
   return { id, sim }
 }
 

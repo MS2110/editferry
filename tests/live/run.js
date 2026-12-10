@@ -7,7 +7,6 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import EmbeddedPostgres from 'embedded-postgres'
 import { chromium } from 'playwright-core'
@@ -18,6 +17,7 @@ import { checkEdgeRename, startRenameEdge } from './edge-rename.js'
 import { startReminderEdge } from './reminder-edge.js'
 import { reminderScenarios } from './reminder-scenarios.js'
 import { mobileTarget } from './mobile/native.js'
+import { ready } from './ready.js'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const [, , mode, platform, device] = process.argv
@@ -68,7 +68,7 @@ function child(bin, args, env, cwd = dir) {
       const diagnostic = chunk
         .toString()
         .match(
-          /(?:permission denied for (?:schema|table|database) [a-z_]+|relation [\"a-z_.]+ does not exist|extension [\"a-z_]+ is not available|schema [\"a-z_]+ does not exist|SQLSTATE [A-Z0-9]{5}|PSYNC_[A-Z0-9_]+)/i,
+          /(?:permission denied for (?:schema|table|database) [a-z_]+|relation [\"a-z_.]+ does not exist|extension [\"a-z_]+ is not available|schema [\"a-z_]+ does not exist|SQLSTATE [A-Z0-9]{5}|PSYNC_[A-Z0-9_]+|\b(?:EADDRINUSE|ENOSPC|ENOMEM)\b)/i,
         )
       if (diagnostic) proc.diagnostic = diagnostic[0]
     })
@@ -85,19 +85,6 @@ async function stopChild(proc) {
   } finally {
     clearTimeout(force)
   }
-}
-async function ready(name, url, proc, init) {
-  for (let i = 0; i < 100; i++) {
-    if (proc.exitCode !== null || !proc.pid)
-      throw new Error(name + ' failed to start. ' + (proc.diagnostic || ''))
-    try {
-      if ((await fetch(url, init)).ok) return
-    } catch {
-      /* Still starting. */
-    }
-    await delay(150)
-  }
-  throw new Error(name + ' did not become ready.')
 }
 
 let dropAck = false
@@ -277,7 +264,8 @@ async function setup() {
       PS_SUPABASE_JWKS_URI: 'http://' + host + ':' + authPort + '/.well-known/jwks.json',
     },
   )
-  await ready('PowerSync', 'http://' + host + ':' + syncPort + '/probes/liveness', ps)
+  await ready('PowerSync', 'http://' + host + ':' + syncPort + '/probes/readiness', ps, undefined, 120_000)
+  console.log('PowerSync is ready. Building the test clients.')
   const web = path.join(root, 'examples/web')
   const build = child(
     process.execPath,
