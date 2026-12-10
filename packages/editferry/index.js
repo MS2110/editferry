@@ -35,6 +35,7 @@ export const taskSchema = new Schema({
 const uuid = /^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i
 
 const maxAttempts = 5
+const pilotTitleLimit = 200
 const terminal = ['synced', 'conflict', 'rejected', 'incompatible', 'paused']
 
 // Read the session identifier solely to narrow a local lease. The server verifies credentials.
@@ -72,7 +73,11 @@ async function requireEmptyQueue(tx) {
   }
 }
 
-function compatible(edit) {
+function validTitle(title, limit) {
+  return typeof title === 'string' && title.trim() !== '' && Array.from(title).length <= limit
+}
+
+function compatible(edit, maxTitleLength) {
   const data = edit.opData
   return (
     edit.table === 'renames' &&
@@ -81,9 +86,7 @@ function compatible(edit) {
     data &&
     (data.contract === undefined || data.contract === 1) &&
     Object.keys(data).every((key) => ['base', 'title', 'contract'].includes(key)) &&
-    typeof data.title === 'string' &&
-    data.title.trim() &&
-    Array.from(data.title).length <= 200 &&
+    validTitle(data.title, maxTitleLength) &&
     Number.isSafeInteger(data.base) &&
     data.base >= 1
   )
@@ -101,9 +104,15 @@ export function databaseName({ project, actor, workspace, task }) {
 // identity/scope change and mount a fresh screen, including clearing its input fields.
 export class TaskSession {
   #snapshotListeners = new Map()
+  #maxTitleLength
 
-  constructor({ db, client, scope, endpoint, operations, windowMs, isCurrent, rollout }) {
+  constructor({
+    db, client, scope, endpoint, operations, windowMs, isCurrent, rollout, maxTitleLength = pilotTitleLimit,
+  }) {
     if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw new Error('Invalid offline window.')
+    if (!Number.isSafeInteger(maxTitleLength) || maxTitleLength < 1)
+      throw new Error('maxTitleLength must be a positive safe integer.')
+    this.#maxTitleLength = maxTitleLength
     if (db.database.name !== databaseName(scope))
       throw new Error('Open the database for this account, workspace and task.')
     Object.assign(this, {
@@ -425,7 +434,8 @@ export class TaskSession {
   async save(title, seenVersion) {
     const policy = this.rollout?.policy
     const value = title.trim()
-    if (!value || Array.from(value).length > 200) throw new Error('Enter a title of 1 to 200 characters.')
+    if (!validTitle(value, this.#maxTitleLength))
+      throw new Error(`Enter a title of 1 to ${this.#maxTitleLength} characters.`)
     const session = await this.identity()
     await editTransaction(this.db, async (tx) => {
       const grant = await this.grant(tx, session)
@@ -523,8 +533,8 @@ export class TaskSession {
       const draft = await tx.getOptional('SELECT * FROM draft LIMIT 1')
       if (draft?.id !== edit.id) {
         // fdd5f9a allowed replacing or discarding a FINISHED draft before the engine
-        // acknowledged its entry. Never send that superseded operation under a new login.
-        if (compatible(edit) && edit.opData.contract === undefined) {
+        // acknowledged its entry. Recognize those entries by the old pilot's title limit.
+        if (compatible(edit, pilotTitleLimit) && edit.opData.contract === undefined) {
           if (!draft) {
             // Recover the immutable proposal for explicit resolution if the old draft
             // was lost. This also covers a crash immediately after an old-client discard.
@@ -545,7 +555,11 @@ export class TaskSession {
       }
       if (terminal.includes(draft.status)) return false
       if (draft.status !== 'pending') throw new Error('This draft needs a compatible app version.')
-      if (!compatible(edit) || edit.opData.title !== draft.title || edit.opData.base !== draft.base) {
+      if (
+        !compatible(edit, this.#maxTitleLength) ||
+        edit.opData.title !== draft.title ||
+        edit.opData.base !== draft.base
+      ) {
         // Preserve the original queue envelope until the user resolves this proposal.
         await tx.execute("UPDATE draft SET status = 'incompatible', original = ? WHERE id = ?", [
           JSON.stringify(edit.toJSON()),

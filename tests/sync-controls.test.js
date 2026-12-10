@@ -106,6 +106,7 @@ function device(t) {
         scope,
         operations: host,
         rollout,
+        maxTitleLength: host.maxTitleLength,
         windowMs: 60_000,
         isCurrent: () => true,
       })
@@ -113,6 +114,80 @@ function device(t) {
   }
   return host
 }
+
+test('title limit must be a positive safe integer', (t) => {
+  const { scope } = device(t)
+  const db = { database: { name: databaseName(scope) } }
+  for (const maxTitleLength of [0, -1, 1.5, NaN, Infinity, 2 ** 53, '500', null]) {
+    assert.throws(() => new TaskSession({ db, scope, windowMs: 1000, maxTitleLength }), /maxTitleLength/)
+  }
+})
+
+for (const limit of [200, 500]) {
+  test(`save and authorized replay after restart at the ${limit}-code-point limit`, async (t) => {
+    const host = device(t)
+    if (limit !== 200) host.maxTitleLength = limit
+    // Each bicycle is one code point; the decomposed accented letter is two.
+    const title = '🚲'.repeat(limit - 2) + 'e\u0301'
+    const task = host.open()
+    await task.refresh()
+    host.online = false
+    for (const invalid of ['   ', title + 'a']) {
+      await assert.rejects(task.save(invalid, 1), { message: `Enter a title of 1 to ${limit} characters.` })
+    }
+    assert.equal(await task.db.getNextCrudTransaction(), null)
+    await task.save(' ' + title + ' ', 1)
+    const { operationId } = await task.syncStatus()
+    await task.close()
+
+    const reopened = host.open()
+    t.after(() => reopened.close())
+    const draft = await reopened.snapshot()
+    assert.equal(draft.status, 'pending')
+    assert.equal(draft.title, title)
+    host.online = true
+    await reopened.refresh()
+    const calls = []
+    host.access = async () => { calls.push('access'); return true }
+    host.rename = async (_client, scope, id, edit) => {
+      calls.push({ scope, id, edit })
+      return { status: 'synced', version: 2 }
+    }
+    await host.deliver()
+    assert.deepEqual(calls, ['access', { scope: host.scope, id: operationId, edit: { base: 1, title } }])
+    assert.equal((await reopened.syncStatus()).state, 'synced')
+    assert.equal(await reopened.db.getNextCrudTransaction(), null)
+  })
+}
+
+test('a stricter title limit keeps the original operation and draft for review', async (t) => {
+  const host = device(t)
+  host.maxTitleLength = 500
+  const task = host.open()
+  await task.refresh()
+  const title = '🚲'.repeat(201)
+  await task.save(title, 1)
+  const [edit] = (await task.db.getNextCrudTransaction()).crud
+  const original = edit.toJSON()
+  await task.close()
+
+  host.maxTitleLength = 200
+  const reopened = host.open()
+  t.after(() => reopened.close())
+  await reopened.refresh()
+  await host.deliver()
+  const status = await reopened.syncStatus()
+  assert.equal(status.state, 'incompatible')
+  assert.equal(status.operationId, original.id)
+  assert.equal(status.attempts, 0)
+  assert.equal(host.receipts.size, 0)
+  assert.equal((await reopened.snapshot()).title, title)
+  const retained = await reopened.db.get('select original from draft')
+  assert.deepEqual(JSON.parse(retained.original), original)
+  assert.equal(await reopened.db.getNextCrudTransaction(), null)
+  await reopened.save('Review route', 1)
+  assert.notEqual((await reopened.syncStatus()).operationId, original.id)
+})
 
 // Hold only the startup marker read. Other calls can inspect storage while refresh is in flight.
 function holdStartup(task) {

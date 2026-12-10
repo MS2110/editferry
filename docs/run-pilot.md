@@ -150,6 +150,8 @@ const task = new TaskSession({
 })
 ```
 
+The pilot server accepts titles up to 200 Unicode code points, which is also the session default. If your server accepts 500, pass `maxTitleLength: 500` each time you create a `TaskSession`. The setting must be a positive safe integer. On save, Editferry trims surrounding whitespace and counts the remaining code points, so an emoji such as 🚲 counts as one. If you lower the limit while an edit is pending, replay marks an overlong edit `incompatible` and keeps the original title for the user to review, revise or discard.
+
 Keep one handle per active screen and scope. On open, foreground and reconnect, call `await task.refresh()`. A network failure leaves the last verified lease in place. Subscribe with `task.onSnapshotChange(redraw)` and call `redraw()` once to show the initial value. Have `redraw` read `await task.snapshot()`. Hide the title for locked or denied access. The subscription covers changes to the task, pending edit, access and rollout setting. Also respond to auth changes and lock the screen when the clock reaches `expiresAt`.
 
 Save with `await task.save(newTitle, revisionSeenWhenEditingBegan)`. A `synced` snapshot can still have `waitingForServer` while the accepted revision downloads. Wait for that flag to clear before enabling another rename. On a scope change, hide the old screen, set `screenIsActive = false` and await `task.close()` before opening the next handle. Closing the handle also releases its subscriptions. [Example screen](../examples/shared/PilotApp.jsx)

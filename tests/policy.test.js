@@ -64,6 +64,7 @@ test('pilot SQL enforces the title projection, scope, revision and retry contrac
   assert.equal((await rename(actor, key, 1, 'Changed payload')).status, 'rejected')
   assert.equal((await rename(actor, randomUUID(), 1, 'Concurrent')).status, 'conflict')
   assert.equal((await rename(actor, randomUUID(), 2, '  ')).status, 'rejected')
+  assert.equal((await rename(actor, randomUUID(), 2, '🚲'.repeat(201))).status, 'rejected')
   await login(stranger)
   assert.equal(await access(stranger, workspace), false)
   assert.equal(await access(actor, workspace), false)

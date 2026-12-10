@@ -84,6 +84,8 @@ export class TaskSession<Client extends Pick<SupabaseClient, 'auth'>> {
     endpoint: string
     operations: TaskOperations<Client>
     windowMs: number
+    /** Maximum title length in Unicode code points. Defaults to 200. Supply a positive safe integer. */
+    maxTitleLength?: number
     isCurrent: () => boolean
     rollout?: SyncRollout
   })
