@@ -1,6 +1,22 @@
 name: Installed mobile restart
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/mobile-restart.yml'
+      - 'examples/mobile/**'
+      - 'examples/shared/**'
+      - 'packages/editferry/**'
+      - 'tests/live/mobile/**'
+      - 'tests/live/run.js'
+      - 'supabase/migrations/**'
+      - 'powersync/**'
+      - 'package-lock.json'
+
+concurrency:
+  group: mobile-restart-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
