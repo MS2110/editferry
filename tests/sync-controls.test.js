@@ -203,6 +203,36 @@ test('SQLite startup failure still locks a denied scope and retries a failed mar
   assert.equal(host.receipts.size, 0)
 })
 
+test('a late denial for an old login leaves its pending edit intact after a login switch', async (t) => {
+  const host = device(t)
+  const original = host.open()
+  await original.refresh()
+  await original.save('Pending in the first login', 1)
+  await original.close()
+  const task = host.open()
+  t.after(() => task.close())
+  const ready = holdStartup(task)
+  const requested = Promise.withResolvers()
+  const reply = Promise.withResolvers()
+  host.access = () => {
+    requested.resolve()
+    return reply.promise
+  }
+  const checked = assert.rejects(task.refresh(), /login changed/)
+  await requested.promise
+  const originalToken = host.session.access_token
+  host.session.access_token = token()
+  reply.resolve(false)
+  ready.resolve()
+  await checked
+  assert.equal((await task.snapshot()).access, 'locked')
+  host.session.access_token = originalToken
+  const saved = await task.snapshot()
+  assert.equal(saved.title, 'Pending in the first login')
+  assert.equal(saved.status, 'pending')
+  assert.equal(host.receipts.size, 0)
+})
+
 test('a persisted marker requires a new access check after the engine clear', async (t) => {
   const host = device(t)
   const original = host.open()
