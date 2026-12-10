@@ -11,3 +11,5 @@ supabase/.temp/
 supabase/config.toml
 examples/mobile/android/
 examples/mobile/ios/
+examples/.mobile-restart-*/
+tests/live/.mobile-tools/

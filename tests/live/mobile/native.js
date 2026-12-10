@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import { execFile, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+const exec = promisify(execFile)
+const shell = async (bin, args) => (await exec(bin, args, { timeout: 60000 })).stdout.trim()
+
+export async function mobileTarget(platform, id) {
+  if (platform === 'android') {
+    assert.match(id, /^emulator-\d+$/, 'Choose a running Android emulator from adb devices.')
+    const adb = (...args) => shell('adb', ['-s', id, ...args])
+    assert.equal(await adb('shell', 'getprop', 'sys.boot_completed'), '1', 'Boot the Android emulator first.')
+    const abi = await adb('shell', 'getprop', 'ro.product.cpu.abi')
+    assert.ok(['x86_64', 'arm64-v8a'].includes(abi), 'Choose a 64-bit Android emulator.')
+    return { id, adb, abi }
+  }
+  assert.match(id, /^[\da-f-]{36}$/i, 'Choose a running iPhone simulator UDID from simctl list.')
+  const sim = (...args) => shell('xcrun', ['simctl', ...args])
+  const { devices } = JSON.parse(await sim('list', 'devices', 'booted', '--json'))
+  assert.ok(Object.values(devices).flat().some((d) => d.udid === id && d.state === 'Booted'), 'Boot the iOS simulator first.')
+  return { id, sim }
+}
+
+async function build(bin, args, cwd, env) {
+  const child = spawn(bin, args, { cwd, env, stdio: 'inherit' })
+  assert.equal((await once(child, 'exit'))[0], 0, `${path.basename(bin)} failed in the mobile release build.`)
+}
+
+export async function installRelease({ root, dir, platform, target, port, publicKey }) {
+  const appId = 'org.editferry.taskpilot.restart.r' + randomBytes(5).toString('hex')
+  // Keep the staged app at the same depth as examples/mobile for Metro, imports and autolinking.
+  const project = await mkdtemp(path.join(root, 'examples/.mobile-restart-'))
+  const source = path.join(root, 'examples/mobile')
+  const url = `http://127.0.0.1:${port}`
+  const env = {
+    ...process.env,
+    CI: '1',
+    EXPO_NO_TELEMETRY: '1',
+    EXPO_NO_DOTENV: '1',
+    EXPO_PUBLIC_SUPABASE_URL: url,
+    EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: publicKey,
+    EXPO_PUBLIC_POWERSYNC_URL: url + '/powersync',
+  }
+  const tcp = `tcp:${port}`
+  let uninstall, removeForward
+  try {
+    await Promise.all(['package.json', 'index.js', 'metro.config.cjs'].map((file) =>
+      copyFile(path.join(source, file), path.join(project, file)),
+    ))
+    const config = JSON.parse(await readFile(path.join(source, 'app.json'), 'utf8'))
+    config.expo.android.package = appId
+    config.expo.ios.bundleIdentifier = appId
+    config.expo.ios.infoPlist = {
+      NSAppTransportSecurity: {
+        NSExceptionDomains: { '127.0.0.1': { NSExceptionAllowsInsecureHTTPLoads: true } },
+      },
+    }
+    await writeFile(path.join(project, 'app.json'), JSON.stringify(config))
+    await build(process.execPath, [path.join(root, 'node_modules/expo/bin/cli'), 'prebuild', '--no-install', '--platform', platform], project, env)
+    if (platform === 'android') {
+      const android = path.join(project, 'android')
+      const manifest = path.join(android, 'app/src/main/AndroidManifest.xml')
+      const xml = await readFile(manifest, 'utf8')
+      assert.match(xml, /<application\s/)
+      await writeFile(manifest, xml.replace(/<application\s/, '<application android:usesCleartextTraffic="true" '))
+      await build('./gradlew', [':app:assembleRelease', '-PreactNativeArchitectures=' + target.abi, '--max-workers=2', '--no-daemon'], android, env)
+      const apk = path.join(android, 'app/build/outputs/apk/release/app-release.apk')
+      await shell('unzip', ['-t', apk, 'assets/index.android.bundle'])
+      uninstall = () => target.adb('uninstall', appId)
+      await target.adb('install', apk)
+      // Android emulator loopback reaches this one host listener through adb.
+      await target.adb('reverse', '--no-rebind', tcp, tcp)
+      removeForward = () => target.adb('reverse', '--remove', tcp)
+    } else {
+      const ios = path.join(project, 'ios')
+      const products = path.join(dir, 'xcode')
+      await build('pod', ['install'], ios, env)
+      await build('xcodebuild', [
+        '-workspace', 'Editferry.xcworkspace', '-scheme', 'Editferry', '-configuration', 'Release',
+        '-sdk', 'iphonesimulator', '-destination', `platform=iOS Simulator,id=${target.id}`,
+        '-derivedDataPath', products, 'CODE_SIGNING_ALLOWED=NO', '-quiet', 'build',
+      ], ios, env)
+      const app = path.join(products, 'Build/Products/Release-iphonesimulator/Editferry.app')
+      await access(path.join(app, 'main.jsbundle'))
+      uninstall = () => target.sim('uninstall', target.id, appId)
+      await target.sim('install', target.id, app)
+    }
+    return {
+      appId,
+      launch: () => platform === 'android'
+        ? target.adb('shell', 'am', 'start', '-W', '-n', `${appId}/.MainActivity`)
+        : target.sim('launch', target.id, appId),
+      async stop() {
+        if (platform === 'ios') {
+          await target.sim('terminate', target.id, appId)
+          return
+        }
+        const pid = () => target.adb('shell', 'pidof', appId).catch((error) => {
+          if (error.code === 1 && !error.stderr) return ''
+          throw error
+        })
+        assert.ok(await pid(), 'Expected the installed Android app process to be running.')
+        await target.adb('shell', 'am', 'force-stop', appId)
+        assert.equal(await pid(), '', 'The Android app process is still running after force-stop.')
+      },
+      close: async () => {
+        try { await uninstall() } finally { await removeForward?.() }
+      },
+    }
+  } catch (error) {
+    await Promise.allSettled([uninstall?.(), removeForward?.()])
+    throw error
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
+}

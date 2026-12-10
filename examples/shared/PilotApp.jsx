@@ -342,7 +342,7 @@ export function PilotApp({ url, client, endpoint, open, listen, taskOperations =
     if (error) setError('Signed out on this device. The server could not confirm sign-out.')
   }
   return (
-    <ScrollView contentContainerStyle={styles.page}>
+    <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
       <View style={styles.card}>
         <Text accessibilityRole="header" style={styles.heading}>
           My tasks

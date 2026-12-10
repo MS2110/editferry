@@ -45,7 +45,7 @@ The function reads the project's built-in `SUPABASE_URL` and default publishable
 ## Reproduce the checks
 
 - `npm test` exercises the migration's permissions, projection, receipt replay, conflicts, account checks and the client's lease boundaries.
-- `npm run bundle:mobile` exports the iOS and Android Hermes bundles. An installed-device run is a separate check.
+- `npm run bundle:mobile` exports the iOS and Android Hermes bundles. Use the [installed mobile restart test](#run-the-installed-mobile-restart-test) to exercise native storage and a full process restart.
 - With Node 24, install the live harness with `npm ci --prefix tests/live`. Provide standalone Supabase Auth and PostgREST executables via `EDITFERRY_AUTH_BIN` and `EDITFERRY_POSTGREST_BIN`, and a Chromium executable via `EDITFERRY_CHROMIUM`. Run `node tests/live/run.js` as an ordinary user. The harness provisions disposable PostgreSQL databases, runs real auth, RPC and replication services, builds the desktop app and uses separate browser profiles. Credentials are generated for that run. It cleans up the processes and profiles on completion. The tested standalone binaries are available from the [Supabase Auth 2.198.0 release](https://github.com/supabase/auth/releases/tag/v2.198.0) and the [PostgREST 16.6 release](https://github.com/PostgREST/postgrest/releases/tag/v16.6).
 - With Deno 2 available, run `EDITFERRY_RENAME_TRANSPORT=edge node tests/live/run.js` with the same prerequisites. Set `EDITFERRY_DENO_BIN` if Deno is outside your PATH. This adds the real function handler in a loopback Deno process and routes browser uploads through it. The checks cover a dropped acknowledgement with a second profile observing the single accepted revision, concurrent calls, a fresh session for the original actor, a mismatched account, changed grants, and the shared receipt across Edge and RPC delivery.
 
@@ -60,6 +60,37 @@ The function reads the project's built-in `SUPABASE_URL` and default publishable
 | Leave the original device disconnected for 15 minutes | The task locks until access is verified again. |
 
 To run the Linux desktop check, install the desktop dependencies above and use `EDITFERRY_TEST_DESKTOP=1 node tests/live/run.js`. It builds the app with the test backend settings, copies it into a temporary installation directory, and launches the executable twice with the same profile. The second launch starts with the network blocked. A fresh Chromium profile observes the result on reconnect. A headless Linux machine needs a virtual display (for example `xvfb-run -a`) and Electron's runtime libraries, including GTK 3.
+
+## Run the installed mobile restart test
+
+Use a clean development machine with Node 24.15 or later in the Node 24 series and one booted emulator or simulator. Leave the app in the foreground during the test.
+
+| Target | Native tools |
+| --- | --- |
+| Android | x64 Linux, JDK 17, `ANDROID_HOME` pointing at an SDK with platform 36, Build Tools 36.0.0 and NDK 27.1.12297006, Platform Tools on `PATH`, and an API 36 x86_64 emulator such as Pixel 6. |
+| iOS | Apple silicon macOS, Xcode 26.3, the iOS 26.2 simulator runtime, and CocoaPods. Use an iPhone 17 simulator. |
+
+From the repository root, install the app dependencies, isolated backend tools and Chromium observer.
+
+```sh
+npm ci
+npm ci --prefix tests/live
+bash tests/live/mobile/install-tools.sh
+npx playwright-core install chromium
+```
+
+On a clean Linux machine, use `npx playwright-core install --with-deps chromium` to install Chromium's system libraries too. Get the target ID with `adb devices` or `xcrun simctl list devices booted`. Run the matching command, using your emulator serial or setting `simulator_udid` to your simulator's UDID.
+
+```sh
+node tests/live/run.js --mobile android emulator-5554
+node tests/live/run.js --mobile ios "$simulator_udid"
+```
+
+The runner builds and installs a Release app with an embedded bundle and a unique application ID. It provisions disposable PostgreSQL, Supabase Auth, PostgREST and PowerSync processes on loopback. A separate local gateway cuts the app off from all of those services while a fresh Chromium profile stays online as the second client. The test saves a title offline, terminates the native app, relaunches offline, and checks for **Saved on this device** and zero server receipts. On reconnect the gateway drops the first successful upload response. The run requires a successful retry, precisely one receipt and revision increment, and the new title in Chromium.
+
+The account and expiry checks queue another edit and wait for the full 15-minute offline access window. They check that the title stays hidden after an offline restart and while signed in as an unassigned account. When the original account signs in and revalidates, the queued edit must reach the second client. The runner removes its test app and temporary backend when it finishes.
+
+The [Installed mobile restart workflow](../.github/workflows/mobile-restart.yml) runs both targets on standard GitHub-hosted runners for the public repository. It uses manual dispatch and needs no repository secrets, cloud devices or signing account. The installed scenarios still need their first successful Android and iOS run.
 
 ## Run from a fresh checkout
 

@@ -1,4 +1,4 @@
-// Runs only against a fresh loopback cluster and two fresh Chromium profiles.
+// Every run uses a fresh loopback backend and separate client storage.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
@@ -17,8 +17,18 @@ import { edgeOperations, operations, pilot } from '../../examples/shared/workflo
 import { checkEdgeRename, startRenameEdge } from './edge-rename.js'
 import { startReminderEdge } from './reminder-edge.js'
 import { reminderScenarios } from './reminder-scenarios.js'
+import { mobileTarget } from './mobile/native.js'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
+const [, , mode, platform, device] = process.argv
+const mobile = mode === '--mobile'
+if (mode && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
+  throw new Error('Usage: node tests/live/run.js [--mobile android|ios <emulator or simulator ID>]')
+}
+if (mobile && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
+  throw new Error('The installed mobile pilot uses the RPC transport. Run desktop and Edge checks separately.')
+}
+const mobileTools = path.join(root, 'tests/live/.mobile-tools')
 const dir = await mkdtemp(path.join(tmpdir(), 'editferry-test-'))
 const children = []
 const browsers = new Set()
@@ -157,8 +167,8 @@ async function serve(req, res) {
 }
 
 async function setup() {
-  const authBin = process.env.EDITFERRY_AUTH_BIN || 'auth'
-  const restBin = process.env.EDITFERRY_POSTGREST_BIN || 'postgrest'
+  const authBin = process.env.EDITFERRY_AUTH_BIN || (mobile ? path.join(mobileTools, 'auth') : 'auth')
+  const restBin = process.env.EDITFERRY_POSTGREST_BIN || (mobile ? path.join(mobileTools, 'postgrest') : 'postgrest')
   await postgres.initialise()
   await postgres.start()
   sql = postgres.getPgClient()
@@ -361,10 +371,7 @@ async function downloadedRows(who, workspace) {
   }
 }
 
-async function scenarios() {
-  const user = await account()
-  const other = await account()
-  const colleague = await account()
+async function seedTask(user) {
   await sql.query(
     'INSERT INTO public.editferry_tasks(id,workspace_id,title,private_notes) VALUES($1,$2,$3,$4)',
     [pilot.task, pilot.workspace, 'First title', randomUUID()],
@@ -373,6 +380,23 @@ async function scenarios() {
     'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
     [pilot.task, pilot.workspace, user.id],
   )
+}
+
+async function taskState() {
+  const { rows } = await sql.query(
+    `select title, title_version,
+      (select count(*)::int from editferry_private.rename_receipts) as receipts
+     from public.editferry_tasks where id = $1`,
+    [pilot.task],
+  )
+  return rows[0]
+}
+
+async function scenarios() {
+  const user = await account()
+  const other = await account()
+  const colleague = await account()
+  await seedTask(user)
   let phone = await browser('device-a')
   const desktop = await browser('device-b')
   await Promise.all([login(phone.page, user), login(desktop.page, user)])
@@ -548,9 +572,43 @@ async function scenarios() {
   await reminderScenarios({ reminderEdge, origin, sql, client, unassigned: sessionClient(other), ...pilot, user, phone, desktop, see, rename, downloadedRows })
 }
 
+async function mobileScenarios(target) {
+  const { runMobileRestart } = await import('./mobile/restart.js')
+  let offline = false
+  const mobileGateway = createServer((req, res) => {
+    if (offline) res.destroy()
+    else void serve(req, res)
+  })
+  mobileGateway.listen(0, host)
+  await once(mobileGateway, 'listening')
+  try {
+    const port = mobileGateway.address().port
+    await runMobileRestart({
+      root, dir, platform, target, mobileTools, port, publicKey,
+      freePort, child, ready, account, seedTask, taskState, login, see,
+      observer: () => browser('device-b'),
+      setOffline(value) {
+        offline = value
+        if (offline) mobileGateway.closeAllConnections()
+      },
+      loseFirstReply() {
+        dropAck = true
+      },
+      assertRetried() {
+        assert.ok(dropped && uploads.length >= 2, 'Expected a lost reply and a successful retry')
+      },
+    })
+  } finally {
+    mobileGateway.closeAllConnections()
+    mobileGateway.close()
+  }
+}
+
 try {
+  const target = mobile ? await mobileTarget(platform, device) : null
   await setup()
-  await scenarios()
+  if (mobile) await mobileScenarios(target)
+  else await scenarios()
   if (useEdge) await checkEdgeRename({ origin, publicKey, sql, account })
 } finally {
   await Promise.all([...browsers].map((browser) => browser.close()))
