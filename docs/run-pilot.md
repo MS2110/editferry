@@ -77,6 +77,12 @@ For the full local browser check, run `npm run test:local` from a full Git clone
 
 To run the Linux desktop check, install the desktop dependencies above and use `EDITFERRY_TEST_DESKTOP=1 node tests/live/run.js`. It builds the app with the test backend settings, copies it into a temporary installation directory, and launches the executable twice with the same profile. The second launch starts with the network blocked. A fresh Chromium profile observes the result on reconnect. A headless Linux machine needs a virtual display (for example `xvfb-run -a`) and Electron's runtime libraries, including GTK 3.
 
+### Update a web app with a pending edit
+
+Deploy the next build at the same web address. Open tabs keep using their installed version. If the update stops halfway through, the previous version can still open offline. Once the full update has downloaded, close all tabs for that app and reopen it in the same browser profile. While offline access is still valid, the new version shows the edit as **Saved on this device**. Reconnect and check for **Synced**.
+
+Run `npm run test:local -- --shell-update` to repeat the check. It builds two versions with the packed Vite plugin and interrupts the download of a SQLite file. Chromium starts both versions offline in turn, recovers the same pending edit and sends it once when the connection returns. Both builds use the same local database schema.
+
 ### Automatic mobile session renewal
 
 Allow about three minutes for the renewal scenario plus dependency installation and the packed checks. Local Auth issues a 150-second token. The sign-in service stays reachable while task reads and uploads are offline. After the app returns to the foreground, Supabase automatically renews the login. The title still locks when its original offline window ends. Once the app verifies task access online, it sends the pending edit. The gateway drops the first successful reply. The check requires two upload attempts by Editferry, one saved change, one receipt and the updated title on a second client.
@@ -226,10 +232,6 @@ export default defineConfig({
 ```
 
 Run `vite build` and serve the output from localhost or HTTPS at the Vite `base`, such as `/` or `/repairs/`. A relative base (`./`) works when you open the entry at its deployed path. The selected HTML entry registers `sw.js`, which precaches that page, its bundled dependencies and the build's compiled workers and their dependencies, including SQLite WASM. Open the deployed app online and wait until `navigator.serviceWorker.controller` is set before closing the browser and reopening the same entry offline. Use a distinct base path for each app sharing an origin.
-
-Deploy the next build at the same base. When the browser discovers it, open tabs keep using the installed shell. If a new asset fails to download, the previous shell can still open offline. Once the full update is ready, close all tabs for that app and reopen it in the same browser profile. A pending edit still shows **Saved on this device** with its original operation ID. On reconnect, its status changes to **Synced** when the rename succeeds.
-
-Run `npm run test:local -- --shell-update` to exercise this lifecycle with the packed plugin, two Vite production builds and persistent Chromium. The check interrupts a SQLite WASM download, cold-starts each installed build offline and verifies one rename request, one matching receipt and one server revision.
 
 List any extra public shell files explicitly, for example `offline: { entry: 'index.html', publicAssets: ['icons/app.svg'] }` for `public/icons/app.svg`. Keep those files and the entry static and public. Auth, APIs and task records continue through your app's existing network and database paths. If you already manage a service worker, use `editferryWeb({ wasm })` for the worker build settings and keep managing your own offline shell.
 
