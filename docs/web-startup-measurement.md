@@ -1,0 +1,32 @@
+# Web task startup measurement
+
+The split SQLite worker build at `d007001` reached the first editable title in 1,133.3 ms and reopened the same task in 364.7 ms at p50. Inlining the worker's JavaScript imports yielded 1,135.7 ms and 364.8 ms. The cold p95 rose by 318.7 ms. The experiment did not verify a startup improvement, so the pilot still ships the split build.
+
+| Elapsed time in ms | Split worker p50 / p95 | Inline worker p50 / p95 |
+| --- | ---: | ---: |
+| Cold navigation → My tasks heading | 327.8 / 400.0 | 312.9 / 368.3 |
+| Cold navigation → first editable title | 1,133.3 / 1,402.9 | 1,135.7 / 1,721.6 |
+| Cold worker creation → start of access RPC | 357.3 / 474.1 | 332.4 / 786.7 |
+| Cold access RPC | 103.9 / 126.5 | 103.9 / 105.2 |
+| Cold access reply → editable title | 289.1 / 473.1 | 214.9 / 634.9 |
+| Warm Open task click → editable title | 364.7 / 415.1 | 364.8 / 381.3 |
+| Warm Open task click → new worker creation | 2.2 / 3.4 | 2.2 / 2.7 |
+| Warm worker creation → start of access RPC | 97.1 / 121.2 | 94.1 / 113.9 |
+| Warm access RPC | 103.1 / 106.1 | 103.4 / 104.2 |
+| Warm access reply → editable title | 153.7 / 187.7 | 160.9 / 169.0 |
+
+After navigation the app restores the signed-in session and creates the task-scoped SQLite worker. The SDK initializes SQLite and checks for a pending purge before sending the access RPC. Once access is verified, it writes a renewed lease and connects PowerSync. A fresh profile then waits for the task's first local projection. In the split build, the gateway saw cold stream requests start 50.1 ms after the access reply at p50. The stream took another 105.0 ms to send its first bytes to the gateway. The editable title appeared 110.4 ms after those bytes at p50. Those bytes can contain stream metadata. On warm reopen the local row already exists, and the screen still opens a fresh worker, verifies access, and reconnects before showing the title.
+
+The inline build removes separate requests for the IndexedDB VFS, its helper and WA-SQLite JavaScript. The cold worker loads about 171 KB of JavaScript across four files in the split build and 515 KB in one file in the inline build. The 2.28 MB WA-SQLite binary stays a separate fetch. The six cold paired deltas (inline minus split) were +588.3, −90.6, −51.6, −398.4, +209.5 and +166.8 ms. The split build keeps unused SQLite variants outside the worker's initial JavaScript.
+
+## Reproduce
+
+Install the local dependencies and binaries listed in [Task-title performance in local Chromium](performance.md#reproduce), then run:
+
+```sh
+node tests/performance/startup.js > /tmp/editferry-web-startup.json
+```
+
+The runner alternates order over six pairs, with a new Chromium process and storage profile per arm and a disposable loopback backend. The only build override is Vite worker output's `inlineDynamicImports` setting. Cold time starts at navigation with a valid test session and empty application storage. Warm time starts at Open task after the first measured navigation and offline shell activation, in the same profile. Both endpoints use the first animation frame with the expected editable title. REST and sync requests receive 100 ms of added delay. Static assets have no added delay and are served uncompressed.
+
+Measured on the shared Linux host with a Ryzen 7 PRO 8700GE, Node 24.24.0, and headless Chromium 159.0.8154.6 at 1280 × 800. Each p95 is the slowest of six samples. Stage percentiles come from separate distributions and do not add up to the total. The worker interval includes SQLite initialization, local checks and request preparation. The gateway stamps stream arrivals on the host clock. A shared host, one task, and loopback delivery limit what these results say about browser or network performance elsewhere.
