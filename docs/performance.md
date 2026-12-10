@@ -34,6 +34,8 @@ Times start at navigation or the browser's click event timestamp. Screen times e
 
 These measurements cover one foreground headless Chromium tab on a shared Linux host, with a warm backend and one outstanding edit per task. Browser process launch, interactive login and real WAN transit are outside the timings. Native devices, multi-record backlogs and production deployments need separate measurements.
 
+A separate experiment timed worker startup, the permission check and the first task download. Combining the worker’s JavaScript into one file gave the same median opening time, so the pilot keeps its existing build. [Startup measurements and reproduction](web-startup-measurement.md)
+
 ## Reproduce
 
 From a full clone of the pilot branch, use Node 24 on Linux x64 or Apple silicon macOS. Run this as an ordinary user. The command creates a temporary checkout at your current commit, installs the locked dependencies, and downloads the verified PostgREST binary and Playwright's matching Chromium. Minimal Linux installations need Chromium’s system libraries. [Local test requirements](run-pilot.md#reproduce-the-checks)

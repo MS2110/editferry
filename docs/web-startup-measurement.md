@@ -1,6 +1,6 @@
 # Web task startup measurement
 
-The split SQLite worker build at `d007001` reached the first editable title in 1,133.3 ms and reopened the same task in 364.7 ms at p50. Inlining the worker's JavaScript imports yielded 1,135.7 ms and 364.8 ms. The cold p95 rose by 318.7 ms. The experiment did not verify a startup improvement, so the pilot still ships the split build.
+Bundling the SQLite worker’s JavaScript into one file gave essentially the same opening times as the current build. On a fresh browser profile, both took a median **1.13 seconds** to show an editable title. Reopening the same task took **0.36 seconds** in both builds. The slowest of the six fresh opens took 1.40 seconds with the current build and 1.72 seconds with the single-file worker. We kept the current build. The table gives the median (p50) and the slowest of six trials (p95).
 
 | Elapsed time in ms | Split worker p50 / p95 | Inline worker p50 / p95 |
 | --- | ---: | ---: |
@@ -21,10 +21,10 @@ The inline build removes separate requests for the IndexedDB VFS, its helper and
 
 ## Reproduce
 
-Install the local dependencies and binaries listed in [Task-title performance in local Chromium](performance.md#reproduce), then run:
+From a full clone of the pilot branch, run the following command with Node 24. It installs the test tools and measures your current commit in a temporary checkout. [Local requirements](performance.md#reproduce)
 
 ```sh
-node tests/performance/startup.js > /tmp/editferry-web-startup.json
+npm run --silent benchmark:web -- --startup > /tmp/editferry-web-startup.json
 ```
 
 The runner alternates order over six pairs, with a new Chromium process and storage profile per arm and a disposable loopback backend. The only build override is Vite worker output's `inlineDynamicImports` setting. Cold time starts at navigation with a valid test session and empty application storage. Warm time starts at Open task after the first measured navigation and offline shell activation, in the same profile. Both endpoints use the first animation frame with the expected editable title. REST and sync requests receive 100 ms of added delay. Static assets have no added delay and are served uncompressed.
