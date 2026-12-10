@@ -4,13 +4,13 @@ export const pilot = {
   task: '20000000-0000-4000-8000-000000000001',
 }
 
-async function call(client, name, args) {
+async function call(client, name, args, denied = { status: 'denied' }) {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 8000)
   try {
     const { data, error, status } = await client.rpc(name, args).abortSignal(controller.signal)
     if (!error) return data
-    if (status === 403) return { status: 'denied' }
+    if (status === 403) return denied
     throw new Error('Cannot verify task access.')
   } finally {
     clearTimeout(timeout)
@@ -23,7 +23,9 @@ function params({ actor, workspace, task }) {
 
 export const operations = {
   async access(client, scope) {
-    return (await call(client, 'editferry_task_access', params(scope))) === true
+    const allowed = await call(client, 'editferry_task_access', params(scope), false)
+    if (typeof allowed !== 'boolean') throw new Error('Unrecognized task access response.')
+    return allowed
   },
   rename(client, scope, operation, { base, title }) {
     return call(client, 'editferry_rename_task', {

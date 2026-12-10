@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { TaskSession, databaseName } from 'editferry'
 import { operations, pilot } from './workflow.js'
 
@@ -89,7 +89,7 @@ function Editor({ handle, row, update }) {
   const [edit, setEdit] = useState(null)
   const [message, setMessage] = useState('')
   const pending = row.status === 'pending'
-  const attention = ['rejected', 'conflict'].includes(row.status)
+  const attention = ['rejected', 'conflict', 'paused', 'incompatible'].includes(row.status)
   const submit = async () => {
     try {
       await handle.save(edit.title, edit.base)
@@ -109,10 +109,32 @@ function Editor({ handle, row, update }) {
       {attention && (
         <>
           <Text style={styles.notice}>
-            {row.status === 'conflict'
-              ? 'Another edit reached the server first.'
-              : 'The server rejected your edit. Your proposed title is shown above.'}
+            {
+              {
+                conflict: 'Another edit reached the server first.',
+                rejected: 'The server rejected your edit. Your proposed title is shown above.',
+                incompatible:
+                  'This version cannot send the saved edit. Review the proposed title before saving a new edit.',
+                paused:
+                  'Delivery paused after five attempts. The server may already have the edit. Retry the same edit to check its outcome.',
+              }[row.status]
+            }
           </Text>
+          {row.status === 'paused' && (
+            <Button
+              onPress={async () => {
+                try {
+                  await handle.retry()
+                  setMessage('')
+                  await update()
+                } catch (e) {
+                  setMessage(e.message)
+                }
+              }}
+            >
+              Retry same edit
+            </Button>
+          )}
           <Text>Current server title · {row.waitingForServer ? 'Updating…' : row.serverTitle}</Text>
           <Button
             disabled={row.waitingForServer}
@@ -130,7 +152,7 @@ function Editor({ handle, row, update }) {
           </Button>
         </>
       )}
-      {!pending && !row.waitingForServer && (
+      {!pending && row.status !== 'paused' && !row.waitingForServer && (
         <>
           <TextInput
             accessibilityLabel="Task title"
@@ -159,21 +181,27 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
   }, [row.expiresAt])
   useEffect(() => {
     let current = true
+    let foreground = !['background', 'inactive'].includes(AppState.currentState)
     let checking = false
     let generation = 0
     const isCurrent = () => current && activeActor.current === scope.actor
     let handle, verify, redraw
     let stop = () => {}
+    let appState
     async function update() {
       const version = ++generation
       const snapshot = await handle.snapshot()
-      if (isCurrent() && !checking && version === generation) setRow(snapshot)
+      if (isCurrent() && foreground && !checking && version === generation) setRow(snapshot)
     }
     const report = () => {
-      if (isCurrent()) setConnection('Device storage is unavailable.')
+      if (!isCurrent() || !foreground) return
+      setRow({ access: 'unavailable' })
+      setConnection(
+        'Reopen the original account and browser profile, check free space, and retry. Keep the existing app data for recovery.',
+      )
     }
     async function check(hide = false) {
-      if (!isCurrent() || checking) return
+      if (!isCurrent() || !foreground || checking) return
       checking = true
       if (hide) setRow({ access: 'checking' })
       try {
@@ -183,7 +211,7 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
         if (isCurrent()) setConnection('Working from this device. Reconnecting…')
       } finally {
         checking = false
-        if (isCurrent()) await update().catch(report)
+        if (isCurrent() && foreground) await update().catch(report)
       }
     }
     const opening = closing.current
@@ -201,16 +229,23 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
         })
         controls.current = { handle, update }
         void check(true)
+        appState = AppState.addEventListener('change', (state) => {
+          foreground = state === 'active'
+          generation++
+          setRow({ access: 'checking' })
+          if (foreground) void check(true)
+        })
         stop = listen(() => void check(true))
         verify = setInterval(() => void check(), 10000)
         redraw = setInterval(() => {
-          if (!checking) void update().catch(report)
+          if (foreground && !checking) void update().catch(report)
         }, 500)
       })
       .catch(report)
     return () => {
       current = false
       stop()
+      appState?.remove()
       clearInterval(verify)
       clearInterval(redraw)
       closing.current = opening.then(() => handle?.close()).catch(report)
@@ -237,11 +272,20 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
           {
             {
               checking: 'Verifying task access…',
+              unavailable: 'Could not open the saved task on this device.',
               locked: 'Reconnect to verify this device before opening the task.',
-              denied: 'Access removed. Local task data and any pending edit are discarded.',
+              denied: row.purgePending
+                ? 'Access removed. Local cleanup is pending.'
+                : 'Access removed. Local task data and any pending edit are discarded.',
               open: 'Waiting for the task download…',
             }[row.access]
           }
+        </Text>
+      )}
+      {row.access === 'locked' && (
+        <Text style={styles.notice}>
+          If app data was cleared or evicted, reconnect to download the server title. An edit that only
+          existed on this device may be lost.
         </Text>
       )}
       {!!connection && <Text style={styles.notice}>{connection}</Text>}

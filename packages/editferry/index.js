@@ -1,17 +1,76 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
+import base64 from 'base64-js'
 import { Schema, Table, column } from '@powersync/common'
 
 const { text, integer } = column
 export const taskSchema = new Schema({
   editferry_tasks: new Table({ title: text, title_version: integer }),
   // Display state survives a restart even after the upload leaves the engine's queue.
-  draft: new Table({ title: text, base: integer, status: text, version: integer }, { localOnly: true }),
-  access: new Table({ checked: integer, until: integer }, { localOnly: true }),
-  renames: new Table({ title: text, base: integer }, { insertOnly: true }),
+  draft: new Table(
+    { title: text, base: integer, status: text, version: integer, attempts: integer, original: text },
+    { localOnly: true },
+  ),
+  access: new Table({ checked: integer, until: integer, login: text }, { localOnly: true }),
+  renames: new Table({ title: text, base: integer, contract: integer }, { insertOnly: true }),
 })
 
 const uuid = /^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i
+
+const maxAttempts = 5
+const terminal = ['synced', 'conflict', 'rejected', 'incompatible', 'paused']
+
+// Read the session identifier solely to narrow a local lease. The server verifies credentials.
+function loginId(session) {
+  try {
+    const payload = session.access_token.split('.')[1]
+    const bytes = base64.toByteArray(payload.padEnd(Math.ceil(payload.length / 4) * 4, '='))
+    const { session_id } = JSON.parse(new TextDecoder().decode(bytes))
+    if (uuid.test(session_id)) return session_id
+  } catch {
+    // An unrecognized token cannot unlock the cache.
+  }
+  throw new EditError('Reconnect with a valid Supabase session.')
+}
+
+class EditError extends Error {}
+
+async function editTransaction(db, work) {
+  try {
+    return await db.writeTransaction(work)
+  } catch (error) {
+    if (error instanceof EditError) throw error
+    throw new Error(
+      'Device storage could not confirm the change. Keep this screen open, free space and check the saved title before retrying.',
+      { cause: error },
+    )
+  }
+}
+
+// Check within the same transaction as the replacement. PowerSync acknowledges its queue
+// in a separate commit after the draft outcome, so a terminal draft can still have a queue entry.
+async function requireEmptyQueue(tx) {
+  if (await tx.getOptional('SELECT 1 FROM ps_crud LIMIT 1')) {
+    throw new EditError('Wait for the current edit to finish syncing.')
+  }
+}
+
+function compatible(edit) {
+  const data = edit.opData
+  return (
+    edit.table === 'renames' &&
+    edit.op === 'PUT' &&
+    uuid.test(edit.id) &&
+    data &&
+    (data.contract === undefined || data.contract === 1) &&
+    Object.keys(data).every((key) => ['base', 'title', 'contract'].includes(key)) &&
+    typeof data.title === 'string' &&
+    data.title.trim() &&
+    Array.from(data.title).length <= 200 &&
+    Number.isSafeInteger(data.base) &&
+    data.base >= 1
+  )
+}
 
 export function databaseName({ project, actor, workspace, task }) {
   if (!project || ![actor, workspace, task].every((id) => uuid.test(id))) {
@@ -26,8 +85,17 @@ export function databaseName({ project, actor, workspace, task }) {
 export class TaskSession {
   constructor({ db, client, scope, endpoint, operations, windowMs, isCurrent }) {
     if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw new Error('Invalid offline window.')
-    databaseName(scope)
-    Object.assign(this, { db, client, scope: { ...scope }, endpoint, operations, windowMs, isCurrent })
+    if (db.database.name !== databaseName(scope))
+      throw new Error('Open the database for this account, workspace and task.')
+    Object.assign(this, {
+      db,
+      client,
+      scope: Object.freeze({ ...scope }),
+      endpoint,
+      operations,
+      windowMs,
+      isCurrent,
+    })
     this.denied = false
     this.denialGeneration = 0
     this.closed = false
@@ -35,7 +103,7 @@ export class TaskSession {
   }
 
   assertCurrent() {
-    if (this.closed || !this.isCurrent()) throw new Error('The active account or workspace changed.')
+    if (this.closed || !this.isCurrent()) throw new EditError('The active account or workspace changed.')
   }
 
   async identity() {
@@ -44,13 +112,18 @@ export class TaskSession {
       data: { session },
     } = await this.client.auth.getSession()
     this.assertCurrent()
-    if (session?.user.id !== this.scope.actor) throw new Error('Sign in to the original account.')
+    if (session?.user.id !== this.scope.actor) throw new EditError('Sign in to the original account.')
     return session
   }
 
   async setDenied() {
     this.denied = true
     this.denialGeneration++
+    this.mustMarkDenial = true
+    await this.markDenied()
+  }
+
+  async markDenied() {
     // A kill between invalidation and engine cleanup must still leave the scope locked.
     await this.db.writeTransaction(async (tx) => {
       const marker = await tx.getOptional('SELECT until FROM access WHERE id = ?', ['scope'])
@@ -58,6 +131,7 @@ export class TaskSession {
       await tx.execute('DELETE FROM draft')
       await tx.execute('INSERT OR REPLACE INTO access (id, checked, until) VALUES (?, -1, 0)', ['scope'])
     })
+    this.mustMarkDenial = false
   }
 
   async purgeIfRevoked() {
@@ -69,6 +143,7 @@ export class TaskSession {
   }
 
   async finishPurge() {
+    if (this.mustMarkDenial) await this.markDenied()
     const marker = await this.db.getOptional('SELECT checked FROM access WHERE id = ?', ['scope'])
     if (marker?.checked !== -1) return
     this.denied = true
@@ -85,23 +160,33 @@ export class TaskSession {
     const allowed = await this.operations.access(this.client, this.scope)
     this.assertCurrent()
     if (typeof allowed !== 'boolean') throw new Error('The access check must return a boolean.')
+    const login = loginId(session)
+    const latest = await this.identity()
+    if (loginId(latest) !== login) throw new EditError('The active login changed.')
     if (!allowed) {
       await this.setDenied()
       return false
     }
-    if (!renew) return !this.denied
-    const until = Math.min(start + this.windowMs, session.expires_at * 1000)
-    return this.db.writeTransaction(async (tx) => {
+    const until = Math.min(start + this.windowMs, session.expires_at * 1000, latest.expires_at * 1000)
+    if (!Number.isSafeInteger(until) || until <= Date.now())
+      throw new EditError('Reconnect to renew this session.')
+    if (!renew) return !this.denied && generation === this.denialGeneration
+    const renewed = await this.db.writeTransaction(async (tx) => {
       this.assertCurrent()
-      if (generation !== this.denialGeneration) return false
-      await tx.execute('INSERT OR REPLACE INTO access (id, checked, until) VALUES (?, ?, ?)', [
+      if (generation !== this.denialGeneration || this.mustMarkDenial) return false
+      const marker = await tx.getOptional('SELECT checked FROM access WHERE id = ?', ['scope'])
+      if (marker?.checked === -1) return false
+      await tx.execute('INSERT OR REPLACE INTO access (id, checked, until, login) VALUES (?, ?, ?, ?)', [
         'scope',
         start,
         until,
+        login,
       ])
-      this.denied = false
       return true
     })
+    if (!renewed || generation !== this.denialGeneration) return false
+    this.denied = false
+    return true
   }
 
   async refresh() {
@@ -122,6 +207,7 @@ export class TaskSession {
     if (this.connected) return
     await this.db.connect({
       powerSyncEndpoint: this.endpoint,
+      retryDelayMs: 5000,
       params: { workspace: this.scope.workspace, task: this.scope.task },
       authenticator: { resolveCredentials: async () => (await this.identity()).access_token },
       upload: () => this.upload(),
@@ -129,25 +215,51 @@ export class TaskSession {
     this.connected = true
   }
 
-  async grant(reader) {
+  async grant(reader, session) {
     this.assertCurrent()
-    const lease = await reader.getOptional('SELECT checked, until FROM access WHERE id = ?', ['scope'])
+    const lease = await reader.getOptional('SELECT checked, until, login FROM access WHERE id = ?', ['scope'])
     this.assertCurrent()
-    if (this.denied || lease?.until === 0) return { access: 'denied' }
+    if (this.denied || lease?.until === 0) {
+      return { access: 'denied', purgePending: this.mustMarkDenial || lease?.checked === -1 }
+    }
     const now = Date.now()
-    if (!lease || now < lease.checked || now >= lease.until) return { access: 'locked' }
-    return { access: 'open', expiresAt: lease.until }
+    if (
+      !lease ||
+      !Number.isSafeInteger(lease.checked) ||
+      !Number.isSafeInteger(lease.until) ||
+      now < lease.checked ||
+      now >= lease.until
+    )
+      return { access: 'locked' }
+    const login = loginId(session)
+    // fdd5f9a leases predate the login column. Its persisted Supabase session must
+    // have signed in before the lease was issued to reopen it without a network.
+    const signedIn = Date.parse(session.user.last_sign_in_at)
+    if (lease.login ? lease.login !== login : !(signedIn <= lease.checked)) return { access: 'locked' }
+    const expiresAt = Math.min(lease.until, lease.checked + this.windowMs, session.expires_at * 1000)
+    if (!Number.isSafeInteger(expiresAt) || now >= expiresAt) return { access: 'locked' }
+    return { access: 'open', expiresAt }
   }
 
   async snapshot() {
+    let session
+    try {
+      session = await this.identity()
+      loginId(session)
+    } catch {
+      this.assertCurrent()
+      return { access: 'locked' }
+    }
     return this.db.readTransaction(async (tx) => {
-      const grant = await this.grant(tx)
+      const grant = await this.grant(tx, session)
       if (grant.access !== 'open') return grant
       const record = await tx.getOptional('SELECT title, title_version FROM editferry_tasks WHERE id = ?', [
         this.scope.task,
       ])
       const draft = await tx.getOptional('SELECT * FROM draft LIMIT 1')
       this.assertCurrent()
+      if (this.denied) return { access: 'denied', purgePending: true }
+      if (Date.now() >= grant.expiresAt) return { access: 'locked' }
       if (!record) return { ...grant, status: 'loading' }
       if (!draft || (draft.status === 'synced' && record.title_version >= draft.version)) {
         return { ...grant, status: 'synced', title: record.title, version: record.title_version }
@@ -166,17 +278,20 @@ export class TaskSession {
   async save(title, seenVersion) {
     const value = title.trim()
     if (!value || Array.from(value).length > 200) throw new Error('Enter a title of 1 to 200 characters.')
-    await this.db.writeTransaction(async (tx) => {
-      if ((await this.grant(tx)).access !== 'open') throw new Error('Reconnect to verify access.')
+    const session = await this.identity()
+    await editTransaction(this.db, async (tx) => {
+      if ((await this.grant(tx, session)).access !== 'open')
+        throw new EditError('Reconnect to verify access.')
       const current = await tx.getOptional('SELECT title_version FROM editferry_tasks WHERE id = ?', [
         this.scope.task,
       ])
       const draft = await tx.getOptional('SELECT * FROM draft LIMIT 1')
       if (!current || draft?.status === 'pending' || current.title_version < (draft?.version ?? 0)) {
-        throw new Error('Wait for the current edit to finish syncing.')
+        throw new EditError('Wait for the current edit to finish syncing.')
       }
       if (!Number.isInteger(seenVersion) || seenVersion < 1 || seenVersion > current.title_version)
-        throw new Error('Open the task before editing.')
+        throw new EditError('Open the task before editing.')
+      await requireEmptyQueue(tx)
       const { id } = await tx.get('SELECT uuid() AS id')
       await tx.execute('DELETE FROM draft')
       await tx.execute("INSERT INTO draft (id, title, base, status) VALUES (?, ?, ?, 'pending')", [
@@ -184,41 +299,127 @@ export class TaskSession {
         value,
         seenVersion,
       ])
-      await tx.execute('INSERT INTO renames (id, title, base) VALUES (?, ?, ?)', [id, value, seenVersion])
+      await tx.execute('INSERT INTO renames (id, title, base, contract) VALUES (?, ?, ?, 1)', [
+        id,
+        value,
+        seenVersion,
+      ])
       this.assertCurrent()
     })
   }
 
   async discard() {
-    await this.db.writeTransaction(async (tx) => {
-      if ((await this.grant(tx)).access !== 'open') throw new Error('Reconnect to verify access.')
-      await tx.execute("DELETE FROM draft WHERE status IN ('rejected', 'conflict')")
+    const session = await this.identity()
+    await editTransaction(this.db, async (tx) => {
+      if ((await this.grant(tx, session)).access !== 'open')
+        throw new EditError('Reconnect to verify access.')
+      await requireEmptyQueue(tx)
+      await tx.execute("DELETE FROM draft WHERE status IN ('rejected', 'conflict', 'paused', 'incompatible')")
+      this.assertCurrent()
     })
   }
 
-  async upload() {
+  async retry() {
+    const session = await this.identity()
+    await editTransaction(this.db, async (tx) => {
+      if ((await this.grant(tx, session)).access !== 'open')
+        throw new EditError('Reconnect to verify access.')
+      const draft = await tx.getOptional("SELECT * FROM draft WHERE status = 'paused'")
+      if (!draft) throw new EditError('There is no paused edit to retry.')
+      await requireEmptyQueue(tx)
+      await tx.execute("UPDATE draft SET attempts = 0, status = 'pending' WHERE id = ?", [draft.id])
+      await tx.execute('INSERT INTO renames (id, title, base, contract) VALUES (?, ?, ?, 1)', [
+        draft.id,
+        draft.title,
+        draft.base,
+      ])
+      this.assertCurrent()
+    })
+  }
+
+  upload() {
+    if (!this.uploading) {
+      this.uploading = this.uploadNext().finally(() => {
+        this.uploading = null
+      })
+    }
+    return this.uploading
+  }
+
+  async uploadNext() {
+    this.assertCurrent()
     const batch = await this.db.getNextCrudTransaction()
     if (!batch) return
-    // An unreachable server throws; PowerSync retains the whole transaction for retry.
+    const [edit] = batch.crud
+    if (batch.crud.length !== 1) throw new Error('This queue needs a compatible app version.')
+    // Access checks during an outage consume no rename attempts.
     if (!(await this.verify(false))) {
       // The upload callback must return before disconnect can finish.
       void this.purgeIfRevoked().catch(() => {})
       throw new Error('Access revoked.')
     }
-    for (const edit of batch.crud) {
-      if (edit.table !== 'renames' || edit.op !== 'PUT') throw new Error('Unknown pilot operation.')
+    const send = await this.db.writeTransaction(async (tx) => {
       this.assertCurrent()
-      const outcome = await this.operations.rename(this.client, this.scope, edit.id, edit.opData)
+      const lease = await tx.getOptional('SELECT until FROM access WHERE id = ?', ['scope'])
+      if (this.denied || !lease?.until) throw new Error('Reconnect to verify access.')
+      const draft = await tx.getOptional('SELECT * FROM draft LIMIT 1')
+      if (draft?.id !== edit.id) {
+        // fdd5f9a allowed replacing or discarding a FINISHED draft before the engine
+        // acknowledged its entry. Never send that superseded operation under a new login.
+        if (compatible(edit) && edit.opData.contract === undefined) {
+          if (!draft) {
+            // Recover the immutable proposal for explicit resolution if the old draft
+            // was lost. This also covers a crash immediately after an old-client discard.
+            await tx.execute("INSERT INTO draft (id, title, base, status) VALUES (?, ?, ?, 'incompatible')", [
+              edit.id,
+              edit.opData.title,
+              edit.opData.base,
+            ])
+            return false
+          }
+          const successor = await tx.getOptional(
+            "SELECT 1 FROM ps_crud WHERE id > ? AND json_extract(data, '$.id') = ? LIMIT 1",
+            [edit.clientId, draft.id],
+          )
+          if (successor) return false
+        }
+        throw new Error('A queued edit has no matching draft. Keep this database for recovery.')
+      }
+      if (terminal.includes(draft.status)) return false
+      if (draft.status !== 'pending') throw new Error('This draft needs a compatible app version.')
+      if (!compatible(edit) || edit.opData.title !== draft.title || edit.opData.base !== draft.base) {
+        // Preserve the original queue envelope until the user resolves this proposal.
+        await tx.execute("UPDATE draft SET status = 'incompatible', original = ? WHERE id = ?", [
+          JSON.stringify(edit.toJSON()),
+          edit.id,
+        ])
+        return false
+      }
+      if ((draft.attempts ?? 0) >= maxAttempts) {
+        await tx.execute("UPDATE draft SET status = 'paused' WHERE id = ?", [edit.id])
+        return false
+      }
+      // Reserve before sending. A process kill at any later instruction spends one attempt.
+      await tx.execute('UPDATE draft SET attempts = coalesce(attempts, 0) + 1 WHERE id = ?', [edit.id])
+      return true
+    })
+    if (send) {
       this.assertCurrent()
-      if (outcome.status === 'denied') {
+      if (this.denied) throw new Error('Access revoked.')
+      const { title, base } = edit.opData
+      const outcome = await this.operations.rename(this.client, this.scope, edit.id, { title, base })
+      this.assertCurrent()
+      if (outcome?.status === 'denied') {
         await this.setDenied()
         void this.purgeIfRevoked().catch(() => {})
         throw new Error('Access revoked.')
       }
-      if (!['synced', 'conflict', 'rejected'].includes(outcome.status))
+      if (!['synced', 'conflict', 'rejected'].includes(outcome?.status))
         throw new Error('Unknown server outcome.')
-      if (outcome.status !== 'rejected' && (!Number.isSafeInteger(outcome.version) || outcome.version < 1)) {
-        throw new Error('The server did not return a title revision.')
+      if (outcome.status !== 'rejected' || outcome.version != null) {
+        if (!Number.isSafeInteger(outcome.version) || outcome.version < 1) {
+          throw new Error('The server did not return a title revision.')
+        }
       }
       await this.db.execute('UPDATE draft SET status = ?, version = ? WHERE id = ?', [
         outcome.status,
@@ -226,16 +427,13 @@ export class TaskSession {
         edit.id,
       ])
     }
+    this.assertCurrent()
     await batch.complete()
   }
 
   async close() {
     this.closed = true
-    try {
-      await Promise.all([this.refreshing, this.purging])
-    } catch {
-      /* An in-flight check can end on account switch. */
-    }
+    await Promise.allSettled([this.refreshing, this.uploading, this.purging])
     await this.db.close({ disconnect: true })
   }
 }

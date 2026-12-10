@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { operations } from '../examples/shared/workflow.js'
 import { PGlite } from '@electric-sql/pglite'
 import { databaseName, TaskSession } from 'editferry'
 
@@ -83,16 +84,40 @@ test('pilot SQL enforces the title projection, scope, revision and retry contrac
 test('lease expires at its boundary and a clock before verification locks the cache', async () => {
   const scope = { project: 'example', actor: randomUUID(), workspace: randomUUID(), task: randomUUID() }
   let active = true
-  const session = new TaskSession({ scope, windowMs: 1000, isCurrent: () => active })
+  const db = { database: { name: databaseName(scope) } }
+  const session = new TaskSession({ db, scope, windowMs: 1000, isCurrent: () => active })
   const reader = (checked, until) => ({ getOptional: async () => ({ checked, until }) })
   const now = Date.now()
-  assert.equal((await session.grant(reader(now, now + 60000))).access, 'open')
-  assert.equal((await session.grant(reader(now - 1000, now))).access, 'locked')
-  assert.equal((await session.grant(reader(now + 60000, now + 90000))).access, 'locked')
-  assert.equal((await session.grant(reader(0, 0))).access, 'denied')
+  const auth = {
+    user: { last_sign_in_at: new Date(now - 1000).toISOString() },
+    expires_at: Math.floor(now / 1000) + 3600,
+    access_token:
+      'fixture.' +
+      Buffer.from(JSON.stringify({ session_id: randomUUID() })).toString('base64url') +
+      '.fixture',
+  }
+  assert.equal((await session.grant(reader(now, now + 60000), auth)).access, 'open')
+  assert.equal((await session.grant(reader(now - 1000, now), auth)).access, 'locked')
+  assert.equal((await session.grant(reader(now + 60000, now + 90000), auth)).access, 'locked')
+  assert.equal((await session.grant(reader(0, 0), auth)).access, 'denied')
   for (const field of Object.keys(scope)) {
-    assert.notEqual(databaseName(scope), databaseName({ ...scope, [field]: randomUUID() }))
+    const otherScope = { ...scope, [field]: randomUUID() }
+    assert.notEqual(databaseName(scope), databaseName(otherScope))
+    assert.throws(() => new TaskSession({ db, scope: otherScope, windowMs: 1000 }), /Open the database/)
   }
   active = false
-  await assert.rejects(session.grant(reader(now, now + 60000)), /account or workspace changed/)
+  await assert.rejects(session.grant(reader(now, now + 60000), auth), /account or workspace changed/)
+})
+
+test('pilot access requires an explicit denial before removing the cache', async () => {
+  const rpc = (data, status = 200) => ({
+    rpc: () => ({ abortSignal: async () => ({ data, status, error: status !== 200 }) }),
+  })
+  for (const data of [null, 'false', { status: 'denied' }]) {
+    await assert.rejects(operations.access(rpc(data), {}), /Unrecognized task access/)
+  }
+  assert.equal(await operations.access(rpc(false), {}), false)
+  assert.equal(await operations.access(rpc(null, 403), {}), false)
+  assert.equal(await operations.access(rpc(true), {}), true)
+  await assert.rejects(operations.access(rpc(null, 503), {}), /Cannot verify/)
 })

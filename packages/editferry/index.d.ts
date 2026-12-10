@@ -24,12 +24,13 @@ export interface TaskOperations<Client> {
 }
 
 export type TaskSnapshot =
-  | { access: 'locked' | 'denied' }
+  | { access: 'locked' }
+  | { access: 'denied'; purgePending?: boolean }
   | { access: 'open'; expiresAt: number; status: 'loading' }
   | {
       access: 'open'
       expiresAt: number
-      status: 'synced' | 'pending' | 'conflict' | 'rejected'
+      status: 'synced' | 'pending' | 'conflict' | 'rejected' | 'paused' | 'incompatible'
       title: string
       version: number
       serverTitle?: string
@@ -52,6 +53,7 @@ export class TaskSession<Client extends Pick<SupabaseClient, 'auth'>> {
   refresh(): Promise<void>
   snapshot(): Promise<TaskSnapshot>
   save(title: string, seenVersion: number): Promise<void>
+  retry(): Promise<void>
   discard(): Promise<void>
   close(): Promise<void>
 }
