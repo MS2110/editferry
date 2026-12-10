@@ -668,6 +668,31 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
     },
   )
 
+  await t.test('the screen explains why a synced title is still waiting to become editable', async () => {
+    await run(() => fixture.mountScreen('ack-before-download'))
+    const editor = page.getByLabel('Task title', { exact: true })
+    const waiting = page.getByText('Waiting for the latest copy before you can edit again.', { exact: true })
+    try {
+      await editor.waitFor()
+      await run(() => fixture.screen.db.execute(
+        "INSERT INTO draft (id, title, status, version) VALUES ('accepted', 'Accepted title', 'synced', 2)",
+      ))
+      await waiting.waitFor()
+      await page.getByText('Accepted title', { exact: true }).waitFor()
+      await page.getByText('Synced', { exact: true }).waitFor()
+      assert.equal(await editor.count(), 0)
+      await run(() => fixture.screen.db.execute(
+        'UPDATE ps_data__editferry_tasks SET data = ?',
+        [JSON.stringify({ title: 'Accepted title', title_version: 2 })],
+      ))
+      await editor.waitFor()
+      assert.equal(await editor.inputValue(), 'Accepted title')
+      assert.equal(await waiting.count(), 0)
+    } finally {
+      await run(() => fixture.screen.unmount())
+    }
+  })
+
   await t.test('typing survives repeat online events from the native network listener', async () => {
     await run(() => fixture.mountScreen('native-network-fixture', {
       appState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },

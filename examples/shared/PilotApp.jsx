@@ -108,6 +108,9 @@ function Editor({ editor, row }) {
       <Text style={styles.label}>
         {pending ? 'Saved on this device' : attention ? 'Needs attention' : 'Synced'}
       </Text>
+      {row.status === 'synced' && row.waitingForServer && (
+        <Text>Waiting for the latest copy before you can edit again.</Text>
+      )}
       {attention && (
         <>
           <Text style={styles.notice}>
