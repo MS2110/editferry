@@ -11,10 +11,11 @@ const scope = {
 const originalLogin = '40000000-0000-4000-8000-000000000001'
 const env = { scope, active: true, allowed: true, offline: false }
 function login(id = originalLogin, lifetime = 3600, actor = scope.actor) {
+  const exp = Math.floor(Date.now() / 1000) + lifetime
   env.auth = {
     user: { id: actor, last_sign_in_at: new Date(Date.now() - 60000).toISOString() },
-    expires_at: Math.floor(Date.now() / 1000) + lifetime,
-    access_token: 'fixture.' + btoa(JSON.stringify({ session_id: id })) + '.fixture',
+    expires_at: exp,
+    access_token: 'fixture.' + btoa(JSON.stringify({ session_id: id, exp })) + '.fixture',
   }
 }
 login()

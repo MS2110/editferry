@@ -28,7 +28,10 @@ export function mountScreen(fixture, project = 'screen-fixture') {
   const screen = (fixture.screen = {
     rollout,
     snapshotReads: 0,
-    checkAccess: async () => true,
+    checkAccess: async () => {
+      if (!navigator.onLine) throw new Error('test outage')
+      return true
+    },
     authChanged: () => authChanged('TOKEN_REFRESHED', fixture.auth),
   })
   function open(dbFilename) {

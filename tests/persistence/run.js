@@ -800,4 +800,72 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
       await proposal.waitFor()
     },
   )
+
+  await t.test('token expiry hides an offline title and its pending edit across a browser restart', async () => {
+    const profile = 'token-expiry'
+    const proposal = 'Offline title awaiting delivery'
+    const lockedMessage = 'Reconnect to verify this device before opening the task.'
+    await launch(false, profile)
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    await page.clock.install()
+    const session = await run(async () => {
+      fixture.login(undefined, 60)
+      // The client-side expiry estimate is later than the token deadline.
+      fixture.auth.expires_at += 300
+      await fixture.mountScreen('token-expiry')
+      return fixture.auth
+    })
+    const tokenExpires = session.expires_at - 300
+    const editor = page.getByLabel('Task title', { exact: true })
+    await editor.waitFor()
+    await browser.setOffline(true)
+    await editor.fill(proposal)
+    await page.getByRole('button', { name: 'Save title' }).click()
+    await page.getByText('Saved on this device', { exact: true }).waitFor()
+    const stored = () => run(async () => {
+      const db = fixture.screen.db
+      return {
+        row: await db.get('SELECT title, title_version FROM editferry_tasks'),
+        draft: await db.get('SELECT id, title, status FROM draft'),
+        queued: (await db.getNextCrudTransaction()).crud.map(entry => entry.id),
+      }
+    })
+    const before = await stored()
+    assert.deepEqual(before.row, { title: 'Foreground task', title_version: 1 })
+    assert.equal(before.draft.title, proposal)
+    assert.deepEqual(before.queued, [before.draft.id])
+    await page.getByRole('button', { name: 'Show sync details' }).click()
+    await page.getByText('Operation ID · ' + before.draft.id, { exact: true }).waitFor()
+
+    async function expectLocked() {
+      await page.getByText(lockedMessage, { exact: true }).waitFor({ timeout: 5000 })
+      assert.equal(await page.getByLabel('Task title', { exact: true }).count(), 0)
+      const visible = await page.locator('body').innerText()
+      for (const value of [before.row.title, proposal, before.draft.id]) assert.ok(!visible.includes(value))
+      assert.deepEqual(await stored(), before)
+    }
+
+    const afterExpiry = (tokenExpires + 1) * 1000
+    await page.clock.fastForward(afterExpiry - await run(() => Date.now()))
+    await expectLocked()
+
+    await launch(true, profile)
+    await page.clock.install({ time: new Date(afterExpiry) })
+    await run(async (session) => {
+      fixture.auth = session
+      await fixture.mountScreen('token-expiry')
+    }, session)
+    await expectLocked()
+
+    await run(() => {
+      fixture.login()
+      fixture.screen.authChanged()
+    })
+    await page.getByRole('button', { name: 'Check again' }).click()
+    await expectLocked()
+    await browser.setOffline(false)
+    await page.getByText(proposal, { exact: true }).waitFor()
+    await page.getByText('Saved on this device', { exact: true }).waitFor()
+    assert.deepEqual(await stored(), before)
+  })
 })
