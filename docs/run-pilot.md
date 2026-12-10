@@ -120,6 +120,15 @@ Expo prebuild, native module discovery and release Hermes bundle embedding passe
 
 From Editferry, run `npm pack --workspace editferry --pack-destination /tmp`. In a separate web app, install the resulting tarball and `@powersync/web@2.7.2` alongside your existing Supabase JS client. The pilot package targets a single task-title projection named `editferry_tasks` with `id`, `title` and `title_version`. The integer revision advances once per accepted rename. The two app-owned callbacks in [the example adapter](../examples/shared/workflow.js) define which titles this user may read and which operation receives a rename.
 
+In a new Vite app, you can reproduce the example's dependency versions with these commands. The web build uses `react-native-web` to resolve PowerSync's React Native imports and needs matching `react` and `react-dom` versions even if your screen uses plain JavaScript.
+
+```sh
+npm pkg set type=module
+npm install /tmp/editferry-0.0.1-alpha.0.tgz @powersync/web@2.7.2 @supabase/supabase-js@2.120.0
+npm install react@19.2.0 react-dom@19.2.0 react-native-web@0.21.4
+npm install --save-dev vite@7.3.8 vite-plugin-wasm@3.5.0
+```
+
 ```js
 import { databaseName, taskSchema, TaskSession } from 'editferry'
 import { PowerSyncDatabase } from '@powersync/web'
@@ -137,11 +146,11 @@ const task = new TaskSession({
 })
 ```
 
-Keep one handle per active screen and scope. On open, foreground and reconnect, call `await task.refresh()`. A network failure leaves the last verified lease in place. Call `await task.snapshot()` to render the current access, title, revision and status. Hide the title for locked or denied access. Update the screen on database changes or a timer, and at `expiresAt`. Save with `await task.save(newTitle, revisionSeenWhenEditingBegan)`. On a scope change, hide the old screen, set `screenIsActive = false` and await `task.close()` before opening the next handle. The [example screen](../examples/shared/PilotApp.jsx) implements this lifecycle, including the offline restart path.
+Keep one handle per active screen and scope. On open, foreground and reconnect, call `await task.refresh()`. A network failure leaves the last verified lease in place. Call `await task.snapshot()` to render the current access, title, revision and status. Hide the title for locked or denied access. Update the screen on database changes or a timer, and at `expiresAt`. Save with `await task.save(newTitle, revisionSeenWhenEditingBegan)`. A `synced` snapshot can still have `waitingForServer` while the accepted revision downloads. Wait for that flag to clear before enabling another rename. On a scope change, hide the old screen, set `screenIsActive = false` and await `task.close()` before opening the next handle. The [example screen](../examples/shared/PilotApp.jsx) implements this lifecycle, including the offline restart path.
 
 `operations.access(client, scope)` returns a boolean. Return false for a confirmed loss of read permission. Throw for an unreachable service so a transient failure preserves the pending edit. `operations.rename(client, scope, operationId, { base, title })` returns the status `synced` or `conflict` with the server title revision in `version`, `rejected` for a terminal write rejection, or `denied` for loss of read access. Transport failures throw so PowerSync retries. The operation must verify the authenticated actor and implement the receipt and revision contract described in the [proposal](task-pilot.md).
 
-For a standalone Vite client, the [working Vite configuration](../examples/web/vite.config.js) shows the worker and WASM settings. The [build step for offline assets](../examples/web/precache.js) generates a service worker with a content-hashed cache of the built HTML, JavaScript workers and SQLite WASM files. Serve the built assets from a stable origin and wait for service-worker activation before testing a full offline launch.
+For a standalone Vite client, use the worker, WASM and `react-native` alias settings in the [example Vite configuration](../examples/web/vite.config.js). After `vite build`, run `node precache.js` with the [example precache script](../examples/web/precache.js) in your app root. It writes `dist/sw.js` and includes the built HTML, JavaScript workers and SQLite WASM files in the cache. For an app served at the origin root, register it in the browser with `navigator.serviceWorker.register('/sw.js')`. Serve the built assets from the same localhost or HTTPS origin on both launches. Wait until the worker controls an online page before closing the browser and reopening offline.
 
 The package exports `verifyRenameContract` from `editferry/testing` for Node tests. Pass your app's `client`, `scope`, `operations`, an `unassigned: { client, actor }` test account, a distinct valid `title`, and `readServerTitle()` returning `{ title, version }`. It renames the disposable fixture through your authorized operation and checks isolation, concurrent duplicate deliveries, replay after commit and stale-revision conflicts. See its use in the [live test](../tests/live/run.js).
 
