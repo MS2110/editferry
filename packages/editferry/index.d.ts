@@ -88,7 +88,7 @@ export class TaskSession<Client extends Pick<SupabaseClient, 'auth'>> {
     rollout?: SyncRollout
   })
   refresh(): Promise<void>
-  /** Listen for changes to stored task data or in-memory access and rollout state. Returns a disposer. */
+  /** Listen for changes to task data, access or rollout. Unsubscribe directly or close the session. */
   onSnapshotChange(listener: () => void): () => void
   snapshot(): Promise<TaskSnapshot>
   syncStatus(): Promise<SyncStatus>

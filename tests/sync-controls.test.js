@@ -114,6 +114,27 @@ function device(t) {
   return host
 }
 
+test('closing a task removes its database and rollout listeners', async (t) => {
+  const host = device(t)
+  const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+  const task = host.open(rollout)
+  let changed, removals = 0, calls = 0
+  task.db.onChangeWithCallback = ({ onChange }) => {
+    changed = onChange
+    return () => { removals++ }
+  }
+  const stop = task.onSnapshotChange(() => { calls++ })
+  changed()
+  rollout.update({ enabled: true, revision: 1 })
+  assert.equal(calls, 2)
+  await task.close()
+  stop()
+  rollout.update({ enabled: false, revision: 2 })
+  changed()
+  assert.equal(calls, 2)
+  assert.equal(removals, 1)
+})
+
 test('device learns about a pause on reconnect and keeps its queued edit across restart', async (t) => {
   const host = device(t)
   const rollout = new SyncRollout({ readPolicy: host.readPolicy })

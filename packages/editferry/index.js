@@ -100,7 +100,7 @@ export function databaseName({ project, actor, workspace, task }) {
 // All scope values are fixed for the lifetime of a handle. A host must dispose it on
 // identity/scope change and mount a fresh screen, including clearing its input fields.
 export class TaskSession {
-  #snapshotListeners = new Set()
+  #snapshotListeners = new Map()
 
   constructor({ db, client, scope, endpoint, operations, windowMs, isCurrent, rollout }) {
     if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw new Error('Invalid offline window.')
@@ -146,7 +146,7 @@ export class TaskSession {
     this.denialGeneration++
     this.mustMarkDenial = true
     // Hide the task even if SQLite cannot commit the denial marker.
-    for (const listener of this.#snapshotListeners) listener()
+    for (const listener of this.#snapshotListeners.keys()) listener()
     await this.markDenied()
   }
 
@@ -322,6 +322,7 @@ export class TaskSession {
   onSnapshotChange(listener) {
     this.assertCurrent()
     const notify = () => {
+      if (this.closed || !this.#snapshotListeners.has(notify)) return
       try {
         listener()
       } catch {
@@ -333,13 +334,14 @@ export class TaskSession {
       { onChange: notify },
       { tables: ['editferry_tasks', 'draft', 'access'] },
     )
-    const stopRollout = this.rollout?.onChange(notify)
-    this.#snapshotListeners.add(notify)
-    return () => {
+    const stopRollout = this.rollout?.onChange?.(notify)
+    const unsubscribe = () => {
+      if (!this.#snapshotListeners.delete(notify)) return
       stopTables()
       stopRollout?.()
-      this.#snapshotListeners.delete(notify)
     }
+    this.#snapshotListeners.set(notify, unsubscribe)
+    return unsubscribe
   }
 
   async snapshot() {
@@ -553,6 +555,7 @@ export class TaskSession {
 
   async close() {
     this.closed = true
+    for (const unsubscribe of this.#snapshotListeners.values()) unsubscribe()
     await Promise.allSettled([this.refreshing, this.uploading, this.purging])
     await this.db.close({ disconnect: true })
   }
