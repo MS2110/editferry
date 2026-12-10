@@ -114,6 +114,12 @@ For a standalone Vite client, the [working Vite configuration](../examples/web/v
 
 The package exports `verifyRenameContract` from `editferry/testing` for Node tests. Pass your app's `client`, `scope`, `operations`, an `unassigned: { client, actor }` test account, a distinct valid `title`, and `readServerTitle()` returning `{ title, version }`. It renames the disposable fixture through your authorized operation and checks isolation, concurrent duplicate deliveries, replay after commit and stale-revision conflicts. See its use in the [live test](../tests/live/run.js).
 
+## Test the packed release
+
+From a local Git checkout, set the three executable paths in **Reproduce the checks** and use Node 24. Run `./scripts/test-packed.sh`. This checks the current commit in a temporary directory, packs the SDK, removes the workspace copy, then runs the SQL and two-client tests against the contents of the tarball. Pass a commit or tag as the first argument to check another version. Add `EDITFERRY_RENAME_TRANSPORT=edge` to exercise the Edge Function with Deno. Add `EDITFERRY_TEST_DESKTOP=1` on a Linux desktop to include the packaged app.
+
+The reminder tests cover the case where a scheduled job changes the same field, a retry after the provider accepted a request, and a missed webhook. The standalone scheduler test also runs the actual clock. [Server examples and test instructions](../examples/server/README.md)
+
 ## Separate-app trial
 
 A second coding agent installed the packed alpha into a fresh bike-repair web app. With the local test binaries available, the trial took about two minutes to the first offline save. The adopter wrote 63 lines of adapter code and 24 lines of build and offline-shell wiring, plus its own UI. It consulted the source for the screen lifecycle, RPC shape and worker setup. The separate-app instructions above incorporate those findings.
