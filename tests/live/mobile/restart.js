@@ -13,10 +13,14 @@ export async function runMobileRestart(fixture) {
   const unassigned = await account()
   await seedTask(owner)
   const app = await installRelease(fixture)
+  const failures = []
   let ui
   try {
+    console.log('Release installed. Launching the app.')
     await app.launch()
+    console.log('App launched. Connecting the UI test driver.')
     ui = await mobileUI({ ...fixture, appId: app.appId })
+    console.log('UI driver connected. Opening the task on both devices.')
     const second = await observer()
     const signIn = async (who) => {
       await ui.fill('Email', who.email)
@@ -84,7 +88,13 @@ export async function runMobileRestart(fixture) {
     await see(second.page, privateTitle)
     assert.deepEqual(await taskState(), { title: privateTitle, title_version: 3, receipts: 2 })
     console.log('PASS account isolation and replay after the original account revalidates')
-  } finally {
-    try { await ui?.close() } finally { await app.close() }
+  } catch (error) {
+    failures.push(error)
   }
+  // Stop the driver before uninstalling. Report cleanup errors alongside the first failure.
+  for (const resource of [ui, app]) {
+    try { await resource?.close() } catch (error) { failures.push(error) }
+  }
+  if (failures.length === 1) throw failures[0]
+  if (failures.length) throw new AggregateError(failures, 'Mobile restart test and cleanup failed.')
 }

@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
-const shell = async (bin, args) => (await exec(bin, args, { timeout: 60000 })).stdout.trim()
+const shell = async (bin, args, timeout = 60000) => (await exec(bin, args, { timeout })).stdout.trim()
 
 export async function mobileTarget(platform, id) {
   if (platform === 'android') {
@@ -19,7 +19,7 @@ export async function mobileTarget(platform, id) {
     return { id, adb, abi }
   }
   assert.match(id, /^[\da-f-]{36}$/i, 'Choose a running iPhone simulator UDID from simctl list.')
-  const sim = (...args) => shell('xcrun', ['simctl', ...args])
+  const sim = (...args) => shell('xcrun', ['simctl', ...args], 180000)
   const { devices } = JSON.parse(await sim('list', 'devices', 'booted', '--json'))
   assert.ok(Object.values(devices).flat().some((d) => d.udid === id && d.state === 'Booted'), 'Boot the iOS simulator first.')
   return { id, sim }
@@ -82,12 +82,17 @@ export async function installRelease({ root, dir, platform, target, port, public
       await build('xcodebuild', [
         '-workspace', 'Editferry.xcworkspace', '-scheme', 'Editferry', '-configuration', 'Release',
         '-sdk', 'iphonesimulator', '-destination', `platform=iOS Simulator,id=${target.id}`,
-        '-derivedDataPath', products, 'CODE_SIGNING_ALLOWED=NO', '-quiet', 'build',
+        '-derivedDataPath', products, '-jobs', '2', 'CODE_SIGNING_ALLOWED=NO', '-quiet', 'build',
       ], ios, env)
-      const app = path.join(products, 'Build/Products/Release-iphonesimulator/Editferry.app')
+      // Keep just the standalone release before the simulator and WebDriver need disk space.
+      const app = path.join(dir, 'Editferry.app')
+      await rename(path.join(products, 'Build/Products/Release-iphonesimulator/Editferry.app'), app)
       await access(path.join(app, 'main.jsbundle'))
-      uninstall = () => target.sim('uninstall', target.id, appId)
+      await rm(products, { recursive: true })
+      console.log('Release built. Waiting for the iOS simulator before installation.')
+      await target.sim('bootstatus', target.id, '-b')
       await target.sim('install', target.id, app)
+      uninstall = () => target.sim('uninstall', target.id, appId)
     }
     return {
       appId,
