@@ -79,5 +79,5 @@ Object.assign(env, {
   rename: (...args) => window.authorizedRename(...args),
   queue: async () => (await env.db.getNextCrudTransaction())?.crud.map((entry) => entry.toJSON()) ?? [],
 })
-env.mountScreen = async (project) => (await import('./screen.jsx')).mountScreen(env, project)
+env.mountScreen = async (project, native) => (await import('./screen.jsx')).mountScreen(env, project, native)
 window.fixture = env

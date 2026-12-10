@@ -668,6 +668,39 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
     },
   )
 
+  await t.test('typing survives repeat online events from the native network listener', async () => {
+    await run(() => fixture.mountScreen('native-network-fixture', {
+      appState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+      netInfo: {
+        addEventListener(listener) {
+          fixture.networkChanged = listener
+          return () => { delete fixture.networkChanged }
+        },
+      },
+    }))
+    const editor = page.getByLabel('Task title', { exact: true })
+    try {
+      await editor.fill('Still typing')
+      await run(() => {
+        fixture.screen.checkAccess = () => new Promise(resolve => { fixture.screen.resume = resolve })
+        fixture.networkChanged({ isConnected: true, isInternetReachable: null })
+        fixture.networkChanged({ isConnected: true, isInternetReachable: true })
+      })
+      assert.equal(await editor.inputValue(), 'Still typing')
+      assert.equal(await run(() => Boolean(fixture.screen.resume)), false)
+      await run(() => {
+        fixture.networkChanged({ isConnected: false, isInternetReachable: false })
+        fixture.networkChanged({ isConnected: true, isInternetReachable: true })
+      })
+      await page.waitForFunction(() => Boolean(fixture.screen.resume))
+      await editor.waitFor({ state: 'hidden' })
+      await run(() => fixture.screen.resume(true))
+      await editor.waitFor()
+    } finally {
+      await run(() => fixture.screen.unmount())
+    }
+  })
+
   await t.test(
     'idle pilot stops snapshot reads and responds to task, draft, access, rollout and auth changes',
     async () => {

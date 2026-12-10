@@ -2,11 +2,11 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { PilotApp } from '../../examples/shared/PilotApp.jsx'
 import { pilot } from '../../examples/shared/workflow.js'
-import { webTaskPlatform } from 'editferry/react'
+import { createNativeTaskPlatform, webTaskPlatform } from 'editferry/react'
 import { SyncRollout, taskSchema } from 'editferry'
 import { PowerSyncDatabase } from '@powersync/web'
 
-export function mountScreen(fixture, project = 'screen-fixture') {
+export function mountScreen(fixture, project = 'screen-fixture', native) {
   const host = document.createElement('main')
   document.body.appendChild(host)
   let authChanged
@@ -63,7 +63,7 @@ export function mountScreen(fixture, project = 'screen-fixture') {
     <PilotApp
       client={client}
       open={open}
-      platform={webTaskPlatform}
+      platform={native ? createNativeTaskPlatform(native.appState, native.netInfo) : webTaskPlatform}
       url={project}
       endpoint="fixture"
       rollout={rollout}
