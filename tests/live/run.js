@@ -27,11 +27,12 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const [, , mode, platform, device] = process.argv
 const mobile = mode === '--mobile'
 const mobileBrowser = mode === '--mobile-browser' && process.argv.length === 3
+const mobileRenewal = mode === '--mobile-renewal' && process.argv.length === 3
 const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root) : null
-if (mode && !upgrade && !mobileBrowser && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
-  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile android|ios <emulator or simulator ID>]')
+if (mode && !upgrade && !mobileBrowser && !mobileRenewal && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
+  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile-renewal | --mobile android|ios <emulator or simulator ID>]')
 }
-if ((mobile || mobileBrowser) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
+if ((mobile || mobileBrowser || mobileRenewal) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
   throw new Error('The mobile pilot scenarios use the RPC transport. Run desktop and Edge checks separately.')
 }
 const mobileTools = path.join(root, 'tests/live/.mobile-tools')
@@ -41,6 +42,7 @@ const browsers = new Set()
 const host = '127.0.0.1'
 const useEdge = process.env.EDITFERRY_RENAME_TRANSPORT === 'edge'
 const renamePath = useEdge ? '/functions/v1/editferry-rename-task' : '/rest/v1/rpc/editferry_rename_task'
+const jwtLifetime = mobileRenewal ? 150 : 3600
 async function freePort() {
   const socket = createServer()
   socket.listen(0, host)
@@ -141,7 +143,14 @@ async function serve(req, res) {
             dropAck = false
             dropped = true
             response.resume()
-            res.destroy()
+            if (mobileRenewal) {
+              // Chromium can retry a connection closed before headers. Truncate
+              // the body so the SDK sees a failed acknowledgement after commit.
+              res.writeHead(200, { 'content-type': 'application/json', 'content-length': 2 })
+              res.write('{', () => res.destroy())
+            } else {
+              res.destroy()
+            }
             return
           }
         }
@@ -264,7 +273,7 @@ async function setup() {
     GOTRUE_JWT_KEYS: JSON.stringify([signing]),
     GOTRUE_JWT_KEY_ID: kid,
     GOTRUE_JWT_AUD: 'authenticated',
-    GOTRUE_JWT_EXP: '3600',
+    GOTRUE_JWT_EXP: String(jwtLifetime),
     GOTRUE_JWT_DEFAULT_GROUP_NAME: 'authenticated',
     GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true',
     GOTRUE_MAILER_AUTOCONFIRM: 'true',
@@ -308,12 +317,13 @@ async function setup() {
   await startPowerSync()
   if (upgrade) await waitForActiveConfig(syncOrigin, upgrade.token, upgrade.rules)
   console.log('PowerSync is ready. Building the test clients.')
-  const web = path.join(root, 'examples/web')
+  const web = path.join(root, mobileRenewal ? 'tests/live/mobile/renewal' : 'examples/web')
+  const webConfig = mobileRenewal ? 'examples/web/vite.config.js' : 'tests/live/web-config.js'
   const build = child(
     process.execPath,
     [
       path.join(root, 'node_modules/vite/bin/vite.js'), 'build',
-      '--config', path.join(root, 'tests/live/web-config.js'),
+      '--config', path.join(root, webConfig),
       '--outDir', path.join(dir, 'web'),
     ],
     {
@@ -355,6 +365,7 @@ async function browser(profile, offline = false) {
     executablePath: process.env.EDITFERRY_CHROMIUM || undefined,
     headless: true,
     offline,
+    ...(mobileRenewal && { serviceWorkers: 'block' }),
   })
   browsers.add(context)
   const page = await context.newPage()
@@ -742,7 +753,18 @@ try {
   await setup()
   if (mobile) await mobileScenarios(target)
   else if (mobileBrowser) await mobileBrowserScenarios()
-  else if (upgrade) {
+  else if (mobileRenewal) {
+    const { runMobileRenewal } = await import('./mobile/renewal.js')
+    await runMobileRenewal({
+      account, seedTask, grantTask, browser, see, rename, taskState, expectLocalTitle,
+      sql, pilot, jwtLifetime, renamePath,
+      loseFirstReply() { dropAck = true },
+      assertRetried() {
+        assert.ok(dropped, 'The first successful upload response should be lost.')
+        assert.equal(uploads.length, 2, 'The server should acknowledge the original delivery and one retry.')
+      },
+    })
+  } else if (upgrade) {
     await upgradeScenario({
       sql, pilot, account, seedTask, taskState, browser, login, rename, see, expectLocalTitle,
       downloadedRows, titleRows, upgradePowerSync, closeBrowser: async (context) => {
