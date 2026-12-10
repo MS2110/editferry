@@ -15,10 +15,13 @@ if [[ ${1:-} == --benchmark ]]; then
   elif [[ ${1:-} == --upload-profile ]]; then
     benchmark+=(--upload-profile)
     shift
+  elif [[ ${1:-} == --desktop ]]; then
+    benchmark+=(--desktop)
+    shift
   fi
 fi
 if (( $# > 1 )); then
-  echo 'Usage: test-packed.sh [--benchmark [--startup | --permission | --upload-profile]] [commit-or-tag]' >&2
+  echo 'Usage: test-packed.sh [--benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)
@@ -41,7 +44,9 @@ cd "$scratch/checkout"
 git -c advice.detachedHead=false checkout --quiet --detach "$revision"
 npm ci --no-audit --no-fund >&2
 npm ci --prefix tests/live --no-audit --no-fund >&2
-if [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
+if [[ ${benchmark[1]:-} == --desktop ]]; then
+  npm ci --prefix examples/desktop --no-audit --no-fund >&2
+elif [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
   # A disposable checkout must never prune another project's installed browsers.
   export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/editferry/browsers}"
   PLAYWRIGHT_SKIP_BROWSER_GC=1 ./node_modules/.bin/playwright-core install --only-shell chromium >&2

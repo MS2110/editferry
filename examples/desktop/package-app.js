@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { packager } from '@electron/packager'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-export async function packageLinux(web, output) {
+export async function packageLinux(web, output, { quiet = false } = {}) {
   const metadata = JSON.parse(await readFile(path.join(here, 'package.json'), 'utf8'))
   await readFile(path.join(web, 'index.html'))
   const staging = await mkdtemp(path.join(tmpdir(), 'editferry-package-'))
@@ -21,7 +21,7 @@ export async function packageLinux(web, output) {
     const [directory] = await packager({
       dir: staging, out: output, name: 'Editferry', executableName: 'editferry',
       platform: 'linux', arch: 'x64', electronVersion: metadata.devDependencies.electron,
-      asar: true, prune: false, overwrite: true,
+      asar: true, prune: false, overwrite: true, quiet,
     })
     return path.join(directory, 'editferry')
   } finally { await rm(staging, { recursive: true, force: true }) }

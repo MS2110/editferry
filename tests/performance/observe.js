@@ -1,7 +1,7 @@
 // Runs before app code. Sample matching DOM states at rendering opportunities in both arms.
 export function observe({ session, firstTitle }) {
-  if (location.protocol !== 'http:') return
-  localStorage.setItem('sb-127-auth-token', JSON.stringify(session))
+  if (location.protocol !== 'http:' && location.origin !== 'editferry://app') return
+  if (session) localStorage.setItem('sb-127-auth-token', JSON.stringify(session))
   const timings = (window.timings = { frames: [], firstTitle })
   let previous
   document.addEventListener(
@@ -27,12 +27,13 @@ export function observe({ session, firstTitle }) {
     const now = performance.now()
     const content = document.getElementById('root')?.textContent || ''
     const input = document.querySelector('input[aria-label="Task title"]')
+    const editable = input && !input.disabled && !input.readOnly
     if (!timings.shell && content.includes('My tasks')) timings.shell = now
-    if (!timings.read && input?.value === firstTitle) timings.read = now
-    if (timings.open && !timings.reopened && input?.value === firstTitle) timings.reopened = now
+    if (!timings.read && editable && input.value === firstTitle) timings.read = now
+    if (timings.open && !timings.reopened && editable && input.value === firstTitle) timings.reopened = now
     if (timings.save && timings.expected && content.includes(timings.expected)) {
       if (!timings.pending && content.includes('Saved on this device')) timings.pending = now
-      if (!timings.synced && content.includes('Synced') && input?.value === timings.expected)
+      if (!timings.synced && content.includes('Synced') && editable && input.value === timings.expected)
         timings.synced = now
     }
     if (timings.detailsClick && !timings.detailsRendered && content.includes(timings.nextButton))

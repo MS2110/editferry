@@ -14,7 +14,16 @@ import { observe, uploadStages } from './observe.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const web = path.resolve(here, '../../examples/web')
+const desktop = process.argv.includes('--desktop')
 const uploadProfile = process.argv.includes('--upload-profile')
+assert.ok(!(desktop && uploadProfile), 'Choose either the desktop comparison or web upload profiling')
+const chromiumSandbox = process.env.EDITFERRY_DESKTOP_NO_SANDBOX !== '1'
+const desktopArgs = [
+  '--ozone-platform=x11',
+  '--force-device-scale-factor=1',
+  '--disable-gpu',
+  '--disable-background-networking',
+]
 const modes = uploadProfile ? ['engine-default', 'enabled'] : ['direct', 'enabled']
 const pairs = 6
 const renames = 4
@@ -37,6 +46,24 @@ async function buildClient(mode, origin) {
     configFile: path.join(web, 'vite.config.js'),
     envFile: false,
     logLevel: 'error',
+    plugins: desktop ? [{
+      name: 'editferry:desktop-benchmark',
+      transform(source, id) {
+        if (id !== path.join(web, 'main.jsx')) return
+        // The packaged window navigates before Playwright can install a page init script.
+        // Seed the first session from memory over loopback. A restarted profile uses its saved session.
+        return `
+          import { observe } from ${JSON.stringify(path.join(here, 'observe.js'))}
+          observe({ firstTitle: ${JSON.stringify(firstTitle)} })
+          if (!localStorage.getItem('sb-127-auth-token')) {
+            const response = await fetch(${JSON.stringify(origin + '/benchmark-session')})
+            if (!response.ok) throw Error('Could not load the loopback benchmark session')
+            localStorage.setItem('sb-127-auth-token', await response.text())
+          }
+          ${source}
+        `
+      },
+    }] : [],
     resolve: { alias },
     define: {
       'import.meta.env.USE_ENGINE_DEFAULT': mode === 'engine-default',
@@ -47,9 +74,13 @@ async function buildClient(mode, origin) {
     },
     build: { outDir, emptyOutDir: true },
   })
+  if (desktop) {
+    const { packageLinux } = await import('../../examples/desktop/package-app.js')
+    return packageLinux(outDir, path.join(dir, 'installed', mode), { quiet: true })
+  }
 }
 
-async function startGateway({ restPort, syncPort }) {
+async function startGateway({ restPort, syncPort, session }) {
   let mode = 'direct'
   const requests = []
   const routes = [
@@ -58,8 +89,26 @@ async function startGateway({ restPort, syncPort }) {
   ]
   async function serve(req, res) {
     const url = new URL(req.url, 'http://127.0.0.1')
+    const desktopOrigin = 'editferry://app'
+    const fromDesktop = desktop && req.headers.origin === desktopOrigin
+    const cors = fromDesktop ? {
+      'access-control-allow-origin': desktopOrigin,
+      'timing-allow-origin': desktopOrigin,
+    } : {}
+    if (desktop && url.pathname === '/benchmark-session') {
+      if (!fromDesktop || req.method !== 'GET') return res.writeHead(404).end()
+      return res.writeHead(200, { ...cors, 'cache-control': 'no-store' }).end(JSON.stringify(session))
+    }
     const route = routes.find(([prefix]) => url.pathname.startsWith(prefix + '/'))
     if (route) {
+      if (fromDesktop && req.method === 'OPTIONS') {
+        return res.writeHead(204, {
+          ...cors,
+          'access-control-allow-methods': 'GET, POST, OPTIONS',
+          'access-control-allow-headers': req.headers['access-control-request-headers'] || '',
+          vary: 'Origin, Access-Control-Request-Headers',
+        }).end()
+      }
       if (uploadProfile) requests.push(url.pathname)
       // Model a fixed request transit time, including stream establishment, just once per request.
       await delay(apiDelayMs)
@@ -74,7 +123,7 @@ async function startGateway({ restPort, syncPort }) {
           headers: req.headers,
         },
         (response) => {
-          res.writeHead(response.statusCode, response.headers)
+          res.writeHead(response.statusCode, { ...response.headers, ...cors })
           response.pipe(res)
         },
       )
@@ -82,6 +131,7 @@ async function startGateway({ restPort, syncPort }) {
       res.on('close', () => forward.destroy())
       req.pipe(forward)
     } else {
+      if (desktop) return res.writeHead(404).end()
       const dist = path.join(dir, mode)
       const file = path.resolve(dist, '.' + (url.pathname === '/' ? '/index.html' : url.pathname))
       if (!file.startsWith(dist + path.sep)) return res.writeHead(404).end()
@@ -108,7 +158,7 @@ async function startGateway({ restPort, syncPort }) {
   }
 }
 
-async function trial(mode, pair, { session, sql }, gateway) {
+async function trial(mode, pair, { session, sql }, gateway, executablePath) {
   gateway.use(mode)
   await sql.query('UPDATE editferry_tasks SET title=$1,title_version=1', [firstTitle])
   const state = async () =>
@@ -118,8 +168,24 @@ async function trial(mode, pair, { session, sql }, gateway) {
     ).rows[0]
   const before = await state()
   const profile = path.join(dir, mode + '-' + pair)
-  let context, page
+  let context, page, runtime, launchedAt
   async function launch(offline = false) {
+    if (desktop) {
+      const { desktopClient } = await import('../live/desktop.js')
+      launchedAt = performance.timeOrigin + performance.now()
+      const device = await desktopClient(executablePath, profile, offline, { chromiumSandbox, args: desktopArgs })
+      context = device.context
+      page = device.page
+      runtime ??= await device.app.evaluate(({ app }) => ({
+        app: app.getVersion(),
+        electron: process.versions.electron,
+        chromium: process.versions.chrome,
+        electronNode: process.versions.node,
+        noSandbox: app.commandLine.hasSwitch('no-sandbox'),
+      }))
+      assert.equal(runtime.noSandbox, !chromiumSandbox)
+      return
+    }
     context = await chromium.launchPersistentContext(profile, {
       executablePath: process.env.EDITFERRY_CHROMIUM || undefined,
       viewport,
@@ -145,7 +211,14 @@ async function trial(mode, pair, { session, sql }, gateway) {
     await launch()
     await page.waitForFunction(() => window.timings.read)
     const startup = await page.evaluate(() => ({ shell: timings.shell, firstRead: timings.read }))
-    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    if (desktop) {
+      Object.assign(startup, await page.evaluate((launch) => ({
+        launchToFirstRead: performance.timeOrigin + timings.read - launch,
+        viewport: { width: innerWidth, height: innerHeight, deviceScaleFactor: devicePixelRatio },
+      }), launchedAt))
+    } else {
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    }
     await button('Change workspace or task').click()
     await button('Open task').click()
     await page.waitForFunction(() => window.timings.reopened)
@@ -227,12 +300,16 @@ async function trial(mode, pair, { session, sql }, gateway) {
     assert.deepEqual(await state(), online)
     await context.close()
     await launch(true)
+    let afterReconnect
     if (mode !== 'direct') {
       await page.getByText(offlineTitle, { exact: true }).waitFor()
       await page.getByText('Saved on this device', { exact: true }).waitFor()
+      assert.deepEqual(await state(), online)
       await context.setOffline(false)
       await page.getByText('Synced', { exact: true }).waitFor()
-      assert.deepEqual(await state(), {
+      assert.equal(await page.getByLabel('Task title', { exact: true }).inputValue(), offlineTitle)
+      afterReconnect = await state()
+      assert.deepEqual(afterReconnect, {
         title: offlineTitle,
         title_version: online.title_version + 1,
         receipts: online.receipts + 1,
@@ -241,7 +318,17 @@ async function trial(mode, pair, { session, sql }, gateway) {
       await page
         .getByText('Reconnect to verify this device before opening the task.', { exact: true })
         .waitFor()
-      assert.deepEqual(await state(), online)
+      if (desktop) {
+        await context.setOffline(false)
+        const title = page.getByLabel('Task title', { exact: true })
+        await title.waitFor()
+        assert.equal(await title.inputValue(), online.title)
+      }
+      afterReconnect = await state()
+      assert.deepEqual(afterReconnect, online)
+    }
+    if (desktop) {
+      return { mode, pair, ...startup, reopen, samples, offlineNotice, runtime, offline: { online, afterReconnect } }
     }
     const browser = context.browser().version()
     return { mode, pair, ...startup, reopen, samples, traffic, offlineNotice, browser }
@@ -260,12 +347,13 @@ function distribution(values) {
 try {
   const services = await backend(dir, cleanup)
   const gateway = await startGateway(services)
-  for (const mode of modes) await buildClient(mode, gateway.origin)
+  const clients = new Map()
+  for (const mode of modes) clients.set(mode, await buildClient(mode, gateway.origin))
   const trials = []
   for (let pair = 1; pair <= pairs; pair++) {
     for (const mode of pair % 2 ? modes : [...modes].reverse()) {
       console.error(`Pair ${pair}/${pairs} ${mode}`)
-      trials.push(await trial(mode, pair, services, gateway))
+      trials.push(await trial(mode, pair, services, gateway, clients.get(mode)))
     }
   }
   const summary = {}
@@ -279,7 +367,7 @@ try {
       )
     }
     summary[mode] = Object.fromEntries([
-      ...['shell', 'firstRead', 'reopen', 'offlineNotice'].map((key) => [
+      ...['shell', 'firstRead', ...(desktop ? ['launchToFirstRead'] : []), 'reopen', 'offlineNotice'].map((key) => [
         key,
         distribution(rows.map((r) => r[key])),
       ]),
@@ -298,10 +386,10 @@ try {
     JSON.stringify(
       {
         node: process.version,
-        browser: trials[0].browser,
+        ...(desktop ? { runtime: trials[0].runtime, desktopArgs } : { browser: trials[0].browser }),
         cpu: os.cpus()[0].model,
         platform: os.platform() + ' ' + os.release(),
-        viewport,
+        viewport: desktop ? trials[0].viewport : viewport,
         pairs,
         renames,
         apiDelayMs,
