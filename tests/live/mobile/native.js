@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
@@ -37,10 +37,7 @@ async function build(bin, args, cwd, env) {
 
 export async function stageRelease({ root, port, publicKey }) {
   const appId = 'org.editferry.taskpilot.restart.r' + randomBytes(5).toString('hex')
-  const source = await realpath(path.join(root, 'examples/mobile'))
-  // Use tracked source paths so local configuration and generated files stay out of the release.
-  const { stdout } = await exec('git', ['ls-files', '-z', '--deduplicate', '--', '.'], { cwd: source })
-  const modules = stdout.split('\0').filter((file) => /\.(?:[cm]?js|jsx)$/.test(file))
+  const source = path.join(root, 'examples/mobile')
   const url = `http://127.0.0.1:${port}`
   const env = {
     ...process.env,
@@ -55,15 +52,12 @@ export async function stageRelease({ root, port, publicKey }) {
   const project = await mkdtemp(path.join(root, 'examples/.mobile-restart-'))
   const close = () => rm(project, { recursive: true, force: true })
   try {
-    for (const file of ['package.json', 'app.json', ...modules]) {
-      const from = path.join(source, file)
-      const to = path.join(project, file)
-      assert.equal(await realpath(from), from, 'Expected example app files without symlinks.')
-      await mkdir(path.dirname(to), { recursive: true })
-      await copyFile(from, to)
-    }
-    const configPath = path.join(project, 'app.json')
-    const config = JSON.parse(await readFile(configPath, 'utf8'))
+    // Let Metro bundle the example's actual entry and all of its imports.
+    const manifest = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'))
+    await writeFile(path.join(project, 'package.json'), JSON.stringify({ ...manifest, main: 'index.js' }))
+    await writeFile(path.join(project, 'index.js'), "import '../mobile'\n")
+    await copyFile(path.join(source, 'metro.config.cjs'), path.join(project, 'metro.config.cjs'))
+    const config = JSON.parse(await readFile(path.join(source, 'app.json'), 'utf8'))
     config.expo.android.package = appId
     config.expo.ios.bundleIdentifier = appId
     config.expo.ios.infoPlist = {
@@ -71,7 +65,7 @@ export async function stageRelease({ root, port, publicKey }) {
         NSExceptionDomains: { '127.0.0.1': { NSExceptionAllowsInsecureHTTPLoads: true } },
       },
     }
-    await writeFile(configPath, JSON.stringify(config))
+    await writeFile(path.join(project, 'app.json'), JSON.stringify(config))
     return { appId, project, env, close }
   } catch (error) {
     await close()

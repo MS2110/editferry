@@ -19,7 +19,8 @@ for (const platform of ['android', 'ios']) {
     const { fileMetadata } = JSON.parse(await readFile(path.join(dist, 'metadata.json'), 'utf8'))
     const bundle = fileMetadata[platform]?.bundle
     assert.match(bundle, /\.hbc$/, `Expected a Hermes bundle for ${platform}.`)
-    await access(path.join(dist, bundle))
+    const bytes = await readFile(path.join(dist, bundle))
+    assert.ok(bytes.includes('editferry-loopback-test'), `Expected the test configuration in the ${platform} bundle.`)
     console.log(`PASS ${platform} prebuild and staged Hermes release export`)
   } finally {
     await close()
