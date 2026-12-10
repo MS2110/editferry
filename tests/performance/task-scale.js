@@ -72,9 +72,10 @@ async function waitForSyntheticTask(sql, user, n, downloadedRows) {
   await waitForTitle(() => downloadedRows(user, workspace_id, fields.id), {
     id: fields.id, table: 'editferry_tasks', fields,
   })
+  return workspace_id
 }
 
-async function probeGrantCount(sql, user, downloadedRows, expectTitleDownload, state) {
+async function addReadGrants(sql, user) {
   // Keep the 10,001 tasks and other actors' grants fixed. Increase this actor's
   // readable set from every fiftieth task to every tenth task.
   await sql.query(`
@@ -86,20 +87,7 @@ async function probeGrantCount(sql, user, downloadedRows, expectTitleDownload, s
   `, [user.id, extraTasks])
   const { selectedActorReadableTasks } = await dataShape(sql, user)
   assert.equal(selectedActorReadableTasks, 1_001)
-  try {
-    // Task 10 first becomes readable in this batch. If it arrives, this probe
-    // has caught up even in versions of the service that can handle these grants.
-    await waitForSyntheticTask(sql, user, 10, downloadedRows)
-  } catch (error) {
-    if (error.code !== 'PSYNC_S2305') throw error
-  }
-  try {
-    await expectTitleDownload(user, state.title, state.title_version)
-    return { selectedActorReadableTasks, downloadedRows: 1 }
-  } catch (error) {
-    if (error.code !== 'PSYNC_S2305') throw error
-    return { selectedActorReadableTasks, httpStatus: error.status, code: error.code, limit: error.limit }
-  }
+  return selectedActorReadableTasks
 }
 
 function median(values) {
@@ -121,18 +109,17 @@ export async function runTaskScale({
   })
 
   let chromium, viewport
-  async function trial(size, pair) {
-    console.error(`Task scale ${size}, trial ${pair}/${pairs}`)
+  async function trial(label, title) {
+    console.error(`Task scale ${label}`)
     const hostLoad1m = round(os.loadavg()[0])
     const before = await taskState()
-    const { context, page } = await browser(`scale-${size}-${pair}`, false, async (_context, page) => {
+    const { context, page } = await browser(`scale-${label}`, false, async (_context, page) => {
       await page.addInitScript(observe, { session: user.session, firstTitle: before.title })
     })
     try {
       await page.waitForFunction(() => window.timings.read)
       chromium ??= context.browser().version()
       viewport ??= page.viewportSize()
-      const title = `Pilot title ${size === 'small' ? 'A' : 'B'}${pair}`
       await page.evaluate((title) => { window.timings.expected = title }, title)
       const [response] = await Promise.all([
         page.waitForResponse((response) => new URL(response.url()).pathname === renamePath &&
@@ -177,16 +164,32 @@ export async function runTaskScale({
 
   const sizes = { small: await dataShape(sql, user) }
   const trials = Array.from({ length: pairs }, (_, i) => ({ pair: i + 1 }))
-  for (const sample of trials) sample.small = await trial('small', sample.pair)
+  for (const sample of trials) sample.small = await trial(`small-${sample.pair}`, `Pilot title A${sample.pair}`)
   await seedUnrelated(sql, user, otherActors)
-  await waitForSyntheticTask(sql, user, extraTasks, downloadedRows)
+  const otherWorkspace = await waitForSyntheticTask(sql, user, extraTasks, downloadedRows)
   sizes.large = await dataShape(sql, user)
   assert.equal(sizes.small.tasks, 1)
   assert.equal(sizes.large.tasks - sizes.small.tasks, extraTasks)
   assert.equal(sizes.large.grants, 11_201)
-  for (const sample of trials) sample.large = await trial('large', sample.pair)
-  console.error('Checking the selected download with 1,001 readable grants for the pilot actor')
-  const grantCountProbe = await probeGrantCount(sql, user, downloadedRows, expectTitleDownload, await taskState())
+  for (const sample of trials) sample.large = await trial(`large-${sample.pair}`, `Pilot title B${sample.pair}`)
+
+  const selectedActorReadableTasks = await addReadGrants(sql, user)
+  // Task 10 first becomes readable in this transaction. Seeing it confirms
+  // PowerSync has replicated the new grants before we check the selected task.
+  await waitForSyntheticTask(sql, user, 10, downloadedRows)
+  const { rows: [denied] } = await sql.query(`
+    SELECT task_id FROM public.editferry_task_grants
+    WHERE user_id = $1 AND workspace_id = $2 AND NOT read_title LIMIT 1
+  `, [user.id, pilot.workspace])
+  assert.ok(denied)
+  assert.notEqual(otherWorkspace, pilot.workspace)
+  assert.deepEqual(await downloadedRows(user, otherWorkspace, pilot.task), [])
+  assert.deepEqual(await downloadedRows(user, pilot.workspace, denied.task_id), [])
+  assert.deepEqual(await downloadedRows(otherActors[0], pilot.workspace, pilot.task), [])
+  const grantCountProbe = {
+    selectedActorReadableTasks,
+    ...await trial('1001-readable', 'Pilot title with many readable tasks'),
+  }
 
   const metrics = ['navigationToEditableMs', 'saveToEditableSyncedMs', 'navigationToAccessRequestMs',
     'accessRpcMs', 'accessResponseToEditableMs', 'saveToRenameRequestMs', 'renameRpcMs',

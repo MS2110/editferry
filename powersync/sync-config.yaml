@@ -3,6 +3,8 @@ config:
 streams:
   my_task_title:
     auto_subscribe: true
+    # Filter the permission row by user, workspace and task in the same lookup.
+    # Filtering only the joined task makes PowerSync look up all of the user's grants.
     query: |
       SELECT id, title, title_version FROM editferry_tasks
       WHERE title_sync_key IN (
@@ -11,8 +13,8 @@ streams:
         JOIN editferry_task_grants AS grant_row
           ON grant_row.task_id = current_title.id
           AND grant_row.workspace_id = current_title.workspace_id
-        WHERE current_title.workspace_id = connection.parameter('workspace')
-          AND current_title.id = connection.parameter('task')
+        WHERE grant_row.workspace_id = connection.parameter('workspace')
+          AND grant_row.task_id = connection.parameter('task')
           AND grant_row.user_id = auth.user_id()
           AND grant_row.read_title = true
         )

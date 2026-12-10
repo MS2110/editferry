@@ -411,9 +411,7 @@ async function downloadedRows(who, workspace, task = pilot.task) {
     if (!response.ok) {
       const body = await response.text()
       const code = body.match(/\bPSYNC_[A-Z0-9_]+\b/)?.[0]
-      const limit = body.match(/Too many (?:parameter query results|buckets: \d+) \(limit of \d+\)|Attempted to fetch \d+ lookups at once, a maximum of \d+ lookups are allowed\./)?.[0]
-      throw Object.assign(new Error(`PowerSync download returned HTTP ${response.status}${code ? ` (${code})` : ''}`),
-        { code, status: response.status, limit })
+      throw new Error(`PowerSync download returned HTTP ${response.status}${code ? ` (${code})` : ''}`)
     }
     const rows = []
     let buffer = ''
