@@ -31,6 +31,7 @@ create publication powersync for table public.editferry_tasks, public.editferry_
 | Client | Build and run |
 | --- | --- |
 | Desktop web | Set `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` and `VITE_POWERSYNC_URL`. Run `npm run build:web`. Serve `examples/web/dist/` at the root of a dedicated HTTPS origin or localhost. Open it online once so its service worker can install the app shell and SQLite assets. |
+| Packaged Linux desktop (x64) | Build the web client with the same settings, then run `npm ci --prefix examples/desktop` and `npm run package --prefix examples/desktop`. Copy the whole `examples/desktop/dist/Editferry-linux-x64` directory to your installation location and open its `editferry` executable. Keep the same OS user and profile when you reopen it. The app includes its web files, workers and SQLite runtime. Allow the origin `editferry://app` on your Supabase and PowerSync gateways, including preflight requests. |
 | Expo mobile | Set `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `EXPO_PUBLIC_POWERSYNC_URL` to device-reachable addresses, then from `examples/mobile` run `npx expo run:android --variant release` or `npx expo run:ios --configuration Release` on a machine with the native toolchain. Use a build with an embedded bundle so it can start without Metro. The pilot uses native OP-SQLite and SecureStore. |
 
 Supply only a Supabase publishable key to either client. Log in and wait for the task title and **Synced** on both. The default task matches the SQL fixture. Use **Change workspace or task** to open another granted scope. Keep ports, HTTPS origin and app installation stable between runs so the device reopens the same database.
@@ -58,7 +59,7 @@ The function reads the project's built-in `SUPABASE_URL` and default publishable
 | Sign out while pending, then sign in as the other account | The new account opens its own database. Only the original account can resume its queued edit after revalidation. |
 | Leave the original device disconnected for 15 minutes | The task locks until access is verified again. |
 
-For a packaged desktop release, repeat the full quit and offline launch from the installed executable with its persistent app profile. Record the OS, client build, package version, service configuration and outcome alongside the mobile and web results.
+To run the Linux desktop check, install the desktop dependencies above and use `EDITFERRY_TEST_DESKTOP=1 node tests/live/run.js`. It builds the app with the test backend settings, copies it into a temporary installation directory, and launches the executable twice with the same profile. The second launch starts with the network blocked. A fresh Chromium profile observes the result on reconnect. A headless Linux machine needs a virtual display (for example `xvfb-run -a`) and Electron's runtime libraries, including GTK 3.
 
 ## Run from a fresh checkout
 
@@ -82,7 +83,7 @@ The isolated run used PostgreSQL 17.12, Supabase Auth 2.198.0, PostgREST 16.6, P
 
 The run also passed a conflict between two authorized users, a write-permission rejection, a read revocation, an account switch with pending work, an offline workspace switch, and expiry of the simulated 15-minute window. Inspection of a complete PowerSync download confirmed the task ID, title and title revision were the only record fields. The unassigned user and wrong-workspace requests each received zero rows.
 
-Expo prebuild, native module discovery and release Hermes bundle embedding passed for iOS and Android. A startup check with native storage bridges stubbed also restored a valid session offline. Native force-quit and relaunch still require an installed mobile build on a device or emulator. Packaged desktop cold start, Squario integration and the independent second-developer trial are open. PowerSync remains the candidate under test.
+Expo prebuild, native module discovery and release Hermes bundle embedding passed for iOS and Android. A startup check with native storage bridges stubbed also restored a valid session offline. Native force-quit and relaunch still require an installed mobile build on a device or emulator. The packaged Linux x64 app (0.0.1, Electron 45.7.0) passed full quit, offline launch, retry, conflict, expiry, loss of access and account switching on Ubuntu 24.04.5 under Xvfb. The test used Playwright's Electron launcher, which disables Chromium's sandbox by default on Linux. An ordinary desktop launch with the OS sandbox enabled still needs verification. Squario integration and the independent real-client trial are open. PowerSync remains the candidate under test.
 
 ## Use the package from a separate app
 

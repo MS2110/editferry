@@ -47,7 +47,7 @@ const postgres = new EmbeddedPostgres({
   onError() {},
   postgresFlags: ['-c', 'wal_level=logical', '-c', 'listen_addresses=127.0.0.1', '-k', dir],
 })
-let sql, gateway, edgePort
+let sql, gateway, edgePort, desktopExecutable
 function child(bin, args, env, cwd = dir) {
   const proc = spawn(bin, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(proc)
@@ -90,6 +90,18 @@ async function serve(req, res) {
   if (edgePort) routes.push(['/functions/v1', edgePort])
   for (const [prefix, port] of routes) {
     if (!url.pathname.startsWith(prefix + '/')) continue
+    // The packaged app has its own origin. Allow it on this disposable gateway.
+    const fromDesktop = desktopExecutable && req.headers.origin === 'editferry://app'
+    if (fromDesktop && req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': 'editferry://app',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '',
+        Vary: 'Origin, Access-Control-Request-Headers',
+      })
+      res.end()
+      return
+    }
     const upstream = request(
       {
         host,
@@ -109,7 +121,9 @@ async function serve(req, res) {
             return
           }
         }
-        res.writeHead(response.statusCode, response.headers)
+        const headers = { ...response.headers }
+        if (fromDesktop) headers['access-control-allow-origin'] = 'editferry://app'
+        res.writeHead(response.statusCode, headers)
         response.pipe(res)
       },
     )
@@ -252,6 +266,10 @@ async function setup() {
   assert.equal((await once(build, 'exit'))[0], 0)
   const precache = child(process.execPath, [path.join(web, 'precache.js'), path.join(dir, 'web')], {}, web)
   assert.equal((await once(precache, 'exit'))[0], 0)
+  if (process.env.EDITFERRY_TEST_DESKTOP === '1') {
+    const { packageLinux } = await import('../../examples/desktop/package-app.js')
+    desktopExecutable = await packageLinux(path.join(dir, 'web'), path.join(dir, 'installed'))
+  }
   gateway = createServer((req, res) => void serve(req, res))
   gateway.listen(webPort, host)
   await once(gateway, 'listening')
@@ -267,6 +285,12 @@ async function account() {
 }
 
 async function browser(profile, offline = false) {
+  if (desktopExecutable && profile === 'device-a') {
+    const { desktopClient } = await import('./desktop.js')
+    const device = await desktopClient(desktopExecutable, path.join(dir, profile), offline)
+    browsers.add(device.context)
+    return device
+  }
   const context = await chromium.launchPersistentContext(path.join(dir, profile), {
     executablePath: process.env.EDITFERRY_CHROMIUM || undefined,
     headless: true,
@@ -362,7 +386,7 @@ async function scenarios() {
   assert.deepEqual(unassigned, [])
   console.log('PASS field projection, workspace and account filtering in the actual download')
   await phone.page.evaluate(async () => {
-    await navigator.serviceWorker.ready
+    if (location.protocol !== 'editferry:') await navigator.serviceWorker.ready
   })
   await phone.context.setOffline(true)
   await rename(phone.page, 'Saved offline')
@@ -372,7 +396,12 @@ async function scenarios() {
   phone = await browser('device-a', true)
   await see(phone.page, 'Saved offline')
   await see(phone.page, 'Saved on this device')
-  console.log('PASS offline browser process restart')
+  const persisted = await sql.query(
+    'select title_version, (select count(*)::int from editferry_private.rename_receipts) as receipts from public.editferry_tasks where id = $1',
+    [pilot.task],
+  )
+  assert.deepEqual(persisted.rows, [{ title_version: 1, receipts: 0 }])
+  console.log(desktopExecutable ? 'PASS installed Linux desktop process restart offline' : 'PASS offline browser process restart')
 
   async function changeWorkspace(id) {
     await phone.page.getByRole('button', { name: 'Change workspace or task' }).click()
