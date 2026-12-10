@@ -1,6 +1,28 @@
 # One task in a larger pilot database
 
-On 10 December 2026, the pilot completed all 16 browser edits across the one-task and 10,001-task datasets. Each fresh download returned exactly one row. Each save advanced the selected task by one revision and wrote one matching receipt. Both timing measures varied widely on the shared host, so the timings leave the effect of source size on the screen uncertain.
+With the current rule, a user who can read **1,001 tasks** can open and rename one selected task in a database of **10,001 tasks**. The fresh download contained only that task’s ID, title and revision. The rename advanced the revision once and produced one matching receipt. A different user, the wrong workspace and a task with no read permission each received zero rows.
+
+## What changed
+
+The earlier rule joined the selected task to its read permissions. PowerSync first looked up the user’s readable tasks and reached its default limit of 1,000 intermediate results. At 1,001 readable tasks the request for one selected task returned HTTP 500 (`PSYNC_S2305`).
+
+The updated rule uses the signed-in user, selected workspace and selected task together to look up that task’s permission. The same join then finds the current title revision. The fix requires only a PowerSync rule update. [Download rule](../powersync/sync-config.yaml) · [Upgrade steps](run-pilot.md#upgrade-a-running-powersync-pilot)
+
+## Timings with the updated rule
+
+Eight fresh browser profiles at each database size opened and saved the selected task using the packed SDK at `90abb27`. The user could read one task in the small database and 201 in the large one. The runner then added 800 read permissions and repeated the open, rename and download with a fresh profile.
+
+| Median time | 1 task | 10,001 tasks |
+| --- | ---: | ---: |
+| Open to editable title | 1,107 ms | 843 ms |
+| Save to editable **Synced** | 439 ms | 390 ms |
+| Fresh download of the selected title | 14 ms | 23 ms |
+
+All 17 edits applied once. The last edit checks that the 1,001-permission case works. Its single timing is excluded from the medians. Runs used a shared Linux host in a fixed order, and the timing differences changed direction between runs. They do not establish how much latency database growth adds in production.
+
+## Earlier rule
+
+The original run completed all 16 browser edits across the one-task and 10,001-task datasets before testing the 1,001-permission case. Each fresh download returned exactly one row. Each save advanced the selected task by one revision and wrote one matching receipt. To reproduce the earlier result, use `npm run --silent test:local -- --task-scale c4f4a3b`.
 
 | Pair | Open to editable, 1 task | Open to editable, 10,001 tasks | Save to editable Synced, 1 task | Save to editable Synced, 10,001 tasks |
 | --- | ---: | ---: | ---: | ---: |
@@ -18,10 +40,6 @@ All times are in milliseconds. The larger fixture was slower in five of eight pa
 
 The access and rename RPC medians were slightly lower with the larger fixture. The fresh one-row PowerSync download check took a median 20.0 ms with one task and 33.5 ms with 10,001. Most of the screen wait occurred outside the RPCs. The timing breakdown and the variation across pairs leave the cause of the screen timing differences uncertain.
 
-## The number of readable grants matters
-
-After the timed trials, the runner kept the task rows and other actors' grants fixed and added 800 read grants for the pilot actor. With 1,001 tasks readable by that actor, a fresh stream for the same selected task returned **HTTP 500 (`PSYNC_S2305`)**. PowerSync reported that the stream exceeded its limit of 1,000 parameter-query results. The service applies that budget during intermediate lookups, before returning the selected row. The probe records the result without timing a browser edit under that grant count.
-
 ## Reproduce locally
 
 From a full clone with Node 24, run the optional benchmark against the packed SDK from your current commit. It installs the locked dependencies and local test tools, starts disposable loopback services, then removes the databases, builds and browser profiles. [Local prerequisites](run-pilot.md#reproduce-the-checks)
@@ -34,11 +52,11 @@ To measure working files, install the locked dependencies at the root and in `te
 
 ## Method
 
-The production web build opened the same assigned task as the same signed-in actor, through the public Editferry SDK, the unchanged PowerSync stream and the Supabase rename RPC. Each trial used a new Chromium process and profile with only a valid session preloaded. Timing began at navigation and ended when the task title became editable. The save timing ran from the **Save title** click until the new title was editable and marked **Synced**. Each edit also had to advance the task revision once, create one matching receipt and yield exactly one projected row with the new title on a fresh PowerSync download.
+Within each run, the production web build opened the same assigned task as the same signed-in actor, through the public Editferry SDK, the same PowerSync stream and the Supabase rename RPC. Each trial used a new Chromium process and profile with only a valid session preloaded. Timing began at navigation and ended when the task title became editable. The save timing ran from the **Save title** click until the new title was editable and marked **Synced**. Each edit also had to advance the task revision once, create one matching receipt and yield exactly one projected row with the new title on a fresh PowerSync download.
 
 The runner measured eight trials with one task, then added 10,000 synthetic tasks to the same scratch database. It waited until the actor could download a task and grant from that batch, then measured eight more trials. Trials are paired by their position within each group. All timed work used one foreground, headless browser on loopback. Browser process launch, interactive sign-in, backfill, offline replay, native clients and real network transit are outside these timings. The fixed run order and other work on the shared host can influence comparisons.
 
-The recorded run used Ubuntu 24.04.5 x64, Linux 6.8.0-139-generic, an AMD Ryzen 7 PRO 8700GE, Node 24.24.0, Chromium 153.0.8010.12 at 1280 × 720, PostgreSQL 17.12, PostgREST 16.6 and PowerSync 1.29.1. The installed SDK was Editferry 0.0.1-alpha.0. The host's one-minute load average was 27.8–30.0 during the trials.
+Both runs used Ubuntu 24.04.5 x64, Linux 6.8.0-139-generic, an AMD Ryzen 7 PRO 8700GE, Node 24.24.0, Chromium 153.0.8010.12 at 1280 × 720, PostgreSQL 17.12, PostgREST 16.6 and PowerSync 1.29.1. The installed SDK was Editferry 0.0.1-alpha.0.
 
 | Source data | One task | 10,000 added tasks |
 | --- | ---: | ---: |
