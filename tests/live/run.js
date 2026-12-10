@@ -17,6 +17,7 @@ import { edgeOperations, operations, pilot } from '../../examples/shared/workflo
 import { checkEdgeRename, startRenameEdge } from './edge-rename.js'
 import { startReminderEdge } from './reminder-edge.js'
 import { reminderScenarios } from './reminder-scenarios.js'
+import { runMobileAccess } from './mobile/access.js'
 import { mobileTarget } from './mobile/native.js'
 import { ready } from './ready.js'
 import { priorPilot, upgradeScenario, waitForActiveConfig } from './upgrade.js'
@@ -24,12 +25,13 @@ import { priorPilot, upgradeScenario, waitForActiveConfig } from './upgrade.js'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const [, , mode, platform, device] = process.argv
 const mobile = mode === '--mobile'
+const mobileBrowser = mode === '--mobile-browser' && process.argv.length === 3
 const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root) : null
-if (mode && !upgrade && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
-  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile android|ios <emulator or simulator ID>]')
+if (mode && !upgrade && !mobileBrowser && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
+  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile android|ios <emulator or simulator ID>]')
 }
-if (mobile && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
-  throw new Error('The installed mobile pilot uses the RPC transport. Run desktop and Edge checks separately.')
+if ((mobile || mobileBrowser) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
+  throw new Error('The mobile pilot scenarios use the RPC transport. Run desktop and Edge checks separately.')
 }
 const mobileTools = path.join(root, 'tests/live/.mobile-tools')
 const dir = await mkdtemp(path.join(tmpdir(), 'editferry-test-'))
@@ -95,6 +97,7 @@ async function stopChild(proc) {
 
 let dropAck = false
 let dropped = false
+let renameRequests = 0
 const uploads = []
 async function serve(req, res) {
   const url = new URL(req.url, origin)
@@ -121,6 +124,7 @@ async function serve(req, res) {
       res.end()
       return
     }
+    if (url.pathname === renamePath && req.method === 'POST') renameRequests++
     const upstream = request(
       {
         host,
@@ -436,8 +440,19 @@ async function seedTask(user) {
     'INSERT INTO public.editferry_tasks(id,workspace_id,title,private_notes) VALUES($1,$2,$3,$4)',
     [pilot.task, pilot.workspace, 'First title', randomUUID()],
   )
+  await grantTask(user)
+}
+
+async function grantTask(user, { rename = true } = {}) {
   await sql.query(
-    'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
+    'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,$4)',
+    [pilot.task, pilot.workspace, user.id, rename],
+  )
+}
+
+async function revokeTask(user) {
+  await sql.query(
+    'DELETE FROM public.editferry_task_grants WHERE task_id=$1 AND workspace_id=$2 AND user_id=$3',
     [pilot.task, pilot.workspace, user.id],
   )
 }
@@ -541,10 +556,7 @@ async function scenarios() {
   await phone.context.setOffline(true)
   await rename(phone.page, 'Phone proposal')
   await see(phone.page, 'Saved on this device')
-  await sql.query(
-    'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
-    [pilot.task, pilot.workspace, colleague.id],
-  )
+  await grantTask(colleague)
   await desktop.page.getByRole('button', { name: 'Sign out' }).click()
   await login(desktop.page, colleague)
   await expectLocalTitle(desktop.page, 'Saved offline', 2)
@@ -589,7 +601,7 @@ async function scenarios() {
   await phone.context.setOffline(true)
   await rename(phone.page, 'Revoked edit')
   await see(phone.page, 'Saved on this device')
-  await sql.query('DELETE FROM public.editferry_task_grants WHERE user_id=$1', [user.id])
+  await revokeTask(user)
   await phone.context.setOffline(false)
   await see(phone.page, 'Access removed. Local task data and any pending edit are discarded.')
   assert.equal(await phone.page.getByText('Revoked edit', { exact: true }).count(), 0)
@@ -600,10 +612,7 @@ async function scenarios() {
   // The other reader's SQLite row confirms replication advanced past the grant removal.
   assert.deepEqual(await downloadedRows(user, pilot.workspace), [])
   const uploadsBeforeRegrant = uploads.length
-  await sql.query(
-    'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
-    [pilot.task, pilot.workspace, user.id],
-  )
+  await grantTask(user)
   await expectLocalTitle(phone.page, 'Title after revocation', 4)
   await expectTitleDownload(user, 'Title after revocation', 4)
   assert.equal(uploads.length, uploadsBeforeRegrant)
@@ -644,7 +653,7 @@ async function mobileScenarios(target) {
     const port = mobileGateway.address().port
     await runMobileRestart({
       root, dir, platform, target, mobileTools, port, publicKey,
-      freePort, child, stopChild, ready, account, seedTask, taskState, login, see,
+      freePort, child, stopChild, ready, account, seedTask, taskState, login, see, mobileAccessFixture,
       observer: () => browser('device-b'),
       setOffline(value) {
         offline = value
@@ -663,10 +672,63 @@ async function mobileScenarios(target) {
   }
 }
 
+async function mobileAccessFixture(owner, peerPage) {
+  const peer = await account()
+  await grantTask(peer, { rename: false })
+  await login(peerPage, peer)
+  return {
+    taskState,
+    async writeTitle(title) {
+      // The server-side title trigger advances the revision for this direct write.
+      await sql.query('UPDATE public.editferry_tasks SET title=$1 WHERE id=$2', [title, pilot.task])
+    },
+    expectPeerTitle: (title, version) => expectLocalTitle(peerPage, title, version),
+    async conflictReceipts() {
+      const { rows } = await sql.query(
+        "SELECT result FROM editferry_private.rename_receipts WHERE actor=$1 AND result->>'status'='conflict'",
+        [owner.id],
+      )
+      return rows.map(({ result }) => result)
+    },
+    countRenameRequests: () => renameRequests,
+    revoke: () => revokeTask(owner),
+    regrant: () => grantTask(owner),
+  }
+}
+
+async function mobileBrowserScenarios() {
+  const owner = await account()
+  await seedTask(owner)
+  const [first, peer] = await Promise.all([browser('device-a'), browser('device-b')])
+  let phone = first
+  await login(phone.page, owner)
+  await phone.page.waitForFunction(() => navigator.serviceWorker.controller)
+
+  const text = (label) => phone.page.getByText(label, { exact: true })
+  const input = (label) => phone.page.getByLabel(label, { exact: true })
+  const element = (label) => label === 'Task title' ? input(label) : text(label)
+  await runMobileAccess({
+    ...await mobileAccessFixture(owner, peer.page),
+    ui: {
+      see: (label, timeout) => element(label).waitFor({ timeout }),
+      absent: async (label) => assert.equal(await element(label).count(), 0, `The browser still shows “${label}”.`),
+      tap: (label) => phone.page.getByRole('button', { name: label, exact: true }).click(),
+      fill: (label, value) => input(label).fill(value),
+    },
+    setOffline: (value) => phone.context.setOffline(value),
+    async restartOffline() {
+      await phone.context.close()
+      browsers.delete(phone.context)
+      phone = await browser('device-a', true)
+    },
+  })
+}
+
 try {
   const target = mobile ? await mobileTarget(platform, device) : null
   await setup()
   if (mobile) await mobileScenarios(target)
+  else if (mobileBrowser) await mobileBrowserScenarios()
   else if (upgrade) {
     await upgradeScenario({
       sql, pilot, account, seedTask, taskState, browser, login, rename, see, expectLocalTitle,
