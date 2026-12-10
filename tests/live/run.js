@@ -143,14 +143,11 @@ async function serve(req, res) {
             dropAck = false
             dropped = true
             response.resume()
-            if (mobileRenewal) {
-              // Chromium can retry a connection closed before headers. Truncate
-              // the body so the SDK sees a failed acknowledgement after commit.
-              res.writeHead(200, { 'content-type': 'application/json', 'content-length': 2 })
-              res.write('{', () => res.destroy())
-            } else {
-              res.destroy()
-            }
+            // A browser can retry a connection closed before headers on its own.
+            // An incomplete JSON response leaves this retry to the SDK.
+            if (fromDesktop) res.setHeader('Access-Control-Allow-Origin', 'editferry://app')
+            res.writeHead(200, { 'content-type': 'application/json', 'content-length': 2 })
+            res.write('{', () => res.destroy())
             return
           }
         }
@@ -543,7 +540,12 @@ async function scenarios() {
       await see(phone.page, title)
     },
     expectPeerTitle: (title) => see(desktop.page, title),
-    readDelivery: async () => ({ lostReply: dropped, attempts: uploads.length }),
+    async readDelivery() {
+      await phone.page.getByRole('button', { name: 'Show sync details' }).click()
+      await see(phone.page, 'Upload attempts · 2')
+      await phone.page.getByRole('button', { name: 'Hide sync details' }).click()
+      return { lostReply: dropped, attempts: uploads.length }
+    },
     operationTrace: {
       async readPendingId() {
         await phone.page.getByRole('button', { name: 'Show sync details' }).click()

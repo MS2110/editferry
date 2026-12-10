@@ -51,6 +51,9 @@ export async function runMobileRestart(fixture) {
     await ui.see(title)
     await see(second.page, title)
     assertRetried()
+    await ui.tap('Show sync details')
+    await ui.see('Upload attempts · 2')
+    await ui.tap('Hide sync details')
     const synced = { title, title_version: 2, receipts: 1 }
     assert.deepEqual(await taskState(), synced)
     console.log('PASS dropped reply, successful retry, one receipt and second-client delivery')
