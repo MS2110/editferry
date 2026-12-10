@@ -3,8 +3,8 @@ set -euo pipefail
 
 case "$#:${1:-}" in
   0:) tools_dir=$(cd "$(dirname "$0")/.." && pwd)/.mobile-tools ;;
-  2:--backend-only) tools_dir=$2 ;;
-  *) echo 'Usage: install-tools.sh [--backend-only DIRECTORY]' >&2; exit 2 ;;
+  2:--backend-only|2:--postgrest-only) tools_dir=$2 ;;
+  *) echo 'Usage: install-tools.sh [--backend-only DIRECTORY | --postgrest-only DIRECTORY]' >&2; exit 2 ;;
 esac
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64)
@@ -36,8 +36,12 @@ download() {
     *) tar -xf "$download_dir/$file" -C "$tools_dir" ;;
   esac
 }
-download https://github.com/supabase/auth/releases/download/v2.198.0 "$auth_file" "$auth_sha"
 download https://github.com/PostgREST/postgrest/releases/download/v16.6 "$rest_file" "$rest_sha"
+if [[ ${1:-} == --postgrest-only ]]; then
+  test -x "$tools_dir/postgrest"
+  exit 0
+fi
+download https://github.com/supabase/auth/releases/download/v2.198.0 "$auth_file" "$auth_sha"
 if [[ ${1:-} == --backend-only ]]; then
   test -x "$tools_dir/auth"
   test -x "$tools_dir/postgrest"

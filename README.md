@@ -22,6 +22,8 @@ For tested versions, safe upgrades and release decisions, see the [alpha operati
 
 From a full clone of the pilot branch, run `npm run test:local` with Node 24 on Linux x64 or Apple silicon macOS. It builds the package from the latest local commit, starts a disposable backend, saves an edit, closes and reopens Chromium offline, and checks that a second browser receives exactly one change after reconnect. The first run downloads the test tools. For the shorter permission and retry checks, run `npm ci` and `npm test`. [Local test requirements](docs/run-pilot.md#reproduce-the-checks)
 
+To check the cost of adding Editferry, run `npm run benchmark:web` from the same clone. It opens the same task screen with and without offline support, times a rename, and checks that a saved edit survives a restart. [Results and setup](docs/performance.md)
+
 ## Design goals
 
 - Use the app's Supabase client, types, and existing server operations.

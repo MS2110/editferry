@@ -34,15 +34,12 @@ These measurements cover one foreground headless Chromium tab on a shared Linux 
 
 ## Reproduce
 
-From the checkout, use Node 24, a local PostgREST 16.6 executable, and Chromium compatible with the locked Playwright version. With those binaries and npm's package cache already present, the entire run works without internet access.
+From a full clone of the pilot branch, use Node 24 on Linux x64 or Apple silicon macOS. Run this as an ordinary user. The command creates a temporary checkout at your current commit, installs the locked dependencies, and downloads the verified PostgREST binary and Playwright's matching Chromium. Minimal Linux installations need Chromium’s system libraries. [Local test requirements](run-pilot.md#reproduce-the-checks)
 
 ```sh
-npm ci --offline --no-audit --no-fund
-npm ci --offline --prefix tests/live --no-audit --no-fund
-export EDITFERRY_POSTGREST_BIN=/absolute/path/to/postgrest
-# Optional when Playwright's pinned Chromium headless shell is already installed
-export EDITFERRY_CHROMIUM=/absolute/path/to/chrome-headless-shell
-node tests/performance/run.js > /tmp/editferry-performance.json
+npm run --silent benchmark:web > /tmp/editferry-performance.json
 ```
+
+To compare a specific commit that contains the benchmark, add `-- <commit>` to the npm command. To measure uncommitted edits instead, install the locked dependencies at the root and in `tests/live`, set `EDITFERRY_POSTGREST_BIN` and `EDITFERRY_CHROMIUM` to your installed binaries, and run `node tests/performance/run.js` directly. With the dependencies and binaries installed, the trials run entirely on loopback.
 
 The [runner](../tests/performance/run.js) starts disposable PostgreSQL, PostgREST, PowerSync and a static gateway on loopback scratch ports. It builds the pilot twice into a temporary directory, creates fresh browser profiles and removes the services, profiles and builds at exit. Standard output contains individual samples, sample counts, nearest-rank p50 and p95 in milliseconds. Progress goes to standard error.

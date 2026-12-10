@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Test the files an adopter receives. The selected revision defaults to the current commit.
+# Test the packed SDK or benchmark both clients. The selected revision defaults to the current commit.
 set -euo pipefail
 
+benchmark=false
+if [[ ${1:-} == --benchmark ]]; then
+  benchmark=true
+  shift
+fi
 root=$(git rev-parse --show-toplevel)
 revision=$(git -C "$root" rev-parse --verify "${1:-HEAD}^{commit}")
 node -e 'if (Number(process.versions.node.split(".")[0]) < 24) { console.error("Use Node 24 or later for the local pilot tests."); process.exit(1) }'
@@ -10,20 +15,27 @@ trap 'rm -rf -- "$scratch"' EXIT
 # Keep existing test installations usable. A fresh machine only needs the public binaries.
 auth_bin=${EDITFERRY_AUTH_BIN:-$(command -v auth || true)}
 rest_bin=${EDITFERRY_POSTGREST_BIN:-$(command -v postgrest || true)}
-if [[ -z "$auth_bin" || -z "$rest_bin" ]]; then
-  bash "$root/tests/live/mobile/install-tools.sh" --backend-only "$scratch/backend"
+if [[ $benchmark == true && -z "$rest_bin" ]]; then
+  bash "$root/tests/live/mobile/install-tools.sh" --postgrest-only "$scratch/backend" >&2
+elif [[ $benchmark == false && ( -z "$auth_bin" || -z "$rest_bin" ) ]]; then
+  bash "$root/tests/live/mobile/install-tools.sh" --backend-only "$scratch/backend" >&2
 fi
 export EDITFERRY_AUTH_BIN=${auth_bin:-$scratch/backend/auth}
 export EDITFERRY_POSTGREST_BIN=${rest_bin:-$scratch/backend/postgrest}
 git clone --quiet --no-checkout --local "$root" "$scratch/checkout"
 cd "$scratch/checkout"
 git -c advice.detachedHead=false checkout --quiet --detach "$revision"
-npm ci --no-audit --no-fund
-npm ci --prefix tests/live --no-audit --no-fund
+npm ci --no-audit --no-fund >&2
+npm ci --prefix tests/live --no-audit --no-fund >&2
 if [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
   # A disposable checkout must never prune another project's installed browsers.
   export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/editferry/browsers}"
-  PLAYWRIGHT_SKIP_BROWSER_GC=1 ./node_modules/.bin/playwright-core install --only-shell chromium
+  PLAYWRIGHT_SKIP_BROWSER_GC=1 ./node_modules/.bin/playwright-core install --only-shell chromium >&2
+fi
+
+if [[ $benchmark == true ]]; then
+  node tests/performance/run.js
+  exit
 fi
 
 archive=$(npm pack --silent --workspace editferry --pack-destination "$scratch")
