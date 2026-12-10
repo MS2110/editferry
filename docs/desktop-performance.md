@@ -4,7 +4,7 @@ On 10 December 2026, six alternating pairs compared two Linux x64 packages built
 
 ## Results
 
-The measured pilot revision was `17bb47d`, before the React hook was integrated into the pilot. The table comes from the packaged runner at `84c03d9`. Times are in milliseconds. Each cell shows the median and nearest-rank p95. For the six launch and reopen samples per arm, p95 is the slowest observed run.
+The table measures the pilot at `17bb47d`, before it used the React hook. Times are in milliseconds. Each cell shows the median and nearest-rank p95. For the six launch and reopen samples per arm, p95 is the slowest observed run.
 
 | Elapsed time | Direct p50 / p95 | Editferry p50 / p95 |
 | --- | ---: | ---: |
@@ -21,6 +21,8 @@ The measured pilot revision was `17bb47d`, before the React hook was integrated 
 All 48 details clicks occurred during the rename request. The frame-gap summary covers 200 direct and 1,028 Editferry intervals. Editferry saves stayed in flight longer and contributed more frames. A separate six-pair check on the same pilot produced Editferry medians of 0.93 s for launch, 264 ms for reopen, 47 ms for the online device notice and 581 ms for editable **Synced**. Its longest launch took 6.25 s. Both runs retained the slow launches.
 
 All 48 online saves advanced the server revision and added one rename receipt each. Each of the six Editferry drafts in the table survived a full quit and offline relaunch with the server unchanged. Reconnect made the saved title editable and **Synced** and produced one title change, one revision increment and one receipt per draft. In pair 1, the server went from **Review task brief · revision 5** at revision 5 with 8 cumulative receipts to **Review revised brief offline** at revision 6 with 9 receipts. The six direct attempts reported a save error while offline, required a connection after relaunch and recovered the prior server title on reconnect.
+
+A repeat at `35312e9` used the packaged React hook in both apps. The median time from launching the app to an editable title was 291 ms for the direct app and 738 ms for Editferry. Median warm reopen was 115 ms and 266 ms respectively. Editferry showed **Saved on this device** in 47 ms online and an editable **Synced** title in 631 ms. Its slowest launch took 4.24 seconds. All six offline edits survived a full restart and added one revision and one receipt each on reconnect.
 
 ## What the run measured
 

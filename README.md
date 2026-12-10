@@ -16,13 +16,13 @@ If two people rename the same task, the app shows both titles and lets the perso
 
 The [design proposal](docs/task-pilot.md) describes the 15-minute offline window, permitted fields and server write contract. The [setup and test guide](docs/run-pilot.md) walks through the Expo, desktop web and packaged Linux clients, the local backend and the failure scenarios.
 
-To try the alpha from another app, follow the [package integration example](docs/run-pilot.md#use-the-package-from-a-separate-app).
+To try the alpha in your own React app, give `useTaskEditor` your existing Supabase client, the selected task and your permission and write functions. The hook handles reconnects, sign-out and offline expiry. [Package setup and example screen](docs/run-pilot.md#use-the-package-from-a-separate-app)
 
 For tested versions, safe upgrades and release decisions, see the [alpha operating guide](docs/alpha-operations.md). To pause editing for a group or check the status of an unsent edit, use the [support guide](docs/sync-controls.md).
 
 From a full clone of the pilot branch, run `npm run test:local` with Node 24 on Linux x64 or Apple silicon macOS. It builds the package from the latest local commit, starts a disposable backend, saves an edit, closes and reopens Chromium offline, and checks that a second browser receives exactly one change after reconnect. The first run downloads the test tools. For the shorter permission and retry checks, run `npm ci` and `npm test`. [Local test requirements](docs/run-pilot.md#reproduce-the-checks)
 
-To check the cost of adding Editferry, run `npm run benchmark:web` from the same clone. It opens the same task screen with and without offline support, times a rename, and checks that a saved edit survives a restart. [Results and setup](docs/performance.md)
+To check the cost of adding Editferry, run `npm run benchmark:web` in the same clone or `npm run benchmark:desktop` on Linux x64. Both open the same screen with and without offline support, time a rename, and check that a saved edit survives a restart. [Browser measurements](docs/performance.md) · [Packaged Linux measurements](docs/desktop-performance.md)
 
 ## Design goals
 
