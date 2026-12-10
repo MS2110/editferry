@@ -179,11 +179,14 @@ export class TaskSession {
     await this.db.disconnectAndClear({ clearLocal: false })
     this.connected = false
     await this.db.execute('UPDATE access SET checked = 0 WHERE id = ?', ['scope'])
+    return true
   }
 
-  async verify(renew, policy) {
-    const session = await this.identity()
+  async #requestAccess(renew) {
     const generation = this.denialGeneration
+    const session = await this.identity()
+    const login = loginId(session)
+    const expires = session.expires_at * 1000
     const start = Date.now()
     const allowed = await checkedRequest(
       this,
@@ -195,15 +198,21 @@ export class TaskSession {
       },
       renew ? 'Could not check task access.' : undefined,
     )
-    this.assertCurrent()
-    const login = loginId(session)
+    return { allowed, generation, start, login, expires }
+  }
+
+  async verify(renew, policy) {
+    return this.#applyAccess(await this.#requestAccess(renew), renew, policy)
+  }
+
+  async #applyAccess({ allowed, generation, start, login, expires }, renew, policy) {
     const latest = await this.identity()
     if (loginId(latest) !== login) throw new EditError('The active login changed.')
     if (!allowed) {
       await this.setDenied()
       return false
     }
-    const until = Math.min(start + this.windowMs, session.expires_at * 1000, latest.expires_at * 1000)
+    const until = Math.min(start + this.windowMs, expires, latest.expires_at * 1000)
     if (!Number.isSafeInteger(until) || until <= Date.now())
       throw new EditError('Reconnect to renew this session.')
     if (!renew) return !this.denied && generation === this.denialGeneration
@@ -231,15 +240,36 @@ export class TaskSession {
     return this.refreshing
   }
 
+  async #prepareRefresh() {
+    // Rollout-controlled sessions must read the flag after cleanup and before checking access.
+    if (this.db.ready !== false || this.rollout || this.denied || this.purging) {
+      await this.purgeIfRevoked()
+      return
+    }
+    const generation = this.denialGeneration
+    const [cleanup, permission] = await Promise.allSettled([this.purgeIfRevoked(), this.#requestAccess(true)])
+    if (cleanup.status === 'rejected') {
+      // A storage failure cannot turn a confirmed denial into an offline fallback.
+      if (permission.status === 'fulfilled' && !permission.value.allowed)
+        await this.#applyAccess(permission.value, true)
+      throw cleanup.reason
+    }
+    // A persisted revocation requires a new online decision after the engine has cleared.
+    if (cleanup.value && generation === this.denialGeneration) return
+    if (permission.status === 'rejected') throw permission.reason
+    return permission.value
+  }
+
   async refreshConnection() {
-    await this.purgeIfRevoked()
+    const permission = await this.#prepareRefresh()
     let policy
     try {
       policy = await this.checkRollout()
     } catch {
       // A flag service outage must still allow us to discover and purge a revoked scope.
     }
-    if (!(await this.verify(true, policy))) {
+    const result = permission ?? (await this.#requestAccess(true))
+    if (!(await this.#applyAccess(result, true, policy))) {
       await this.purgeIfRevoked()
       return
     }

@@ -1,5 +1,6 @@
 // Compare production web builds against the same disposable loopback backend.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
@@ -13,8 +14,13 @@ import { backend } from './backend.js'
 import { observe } from './observe.js'
 
 const web = fileURLToPath(new URL('../../examples/web/', import.meta.url))
-const modes = ['split', 'inline']
-const pairs = 6
+const permissionTrial = process.argv.includes('--permission')
+const modes = permissionTrial ? ['sequential', 'overlap'] : ['split', 'inline']
+const sdkEntry = fileURLToPath(import.meta.resolve('editferry'))
+const sequentialEntry = permissionTrial && execFileSync('git', ['show', 'c9531e7:packages/editferry/index.js'], {
+  cwd: web, encoding: 'utf8',
+})
+const pairs = permissionTrial ? 12 : 6
 const apiDelayMs = 100
 const viewport = { width: 1280, height: 800 }
 const firstTitle = 'Review task brief'
@@ -33,6 +39,11 @@ async function buildClient(mode, origin) {
       'import.meta.env.VITE_POWERSYNC_URL': JSON.stringify(origin + '/powersync'),
       'import.meta.env.VITE_EDITFERRY_RENAME_TRANSPORT': JSON.stringify('rpc'),
     },
+    plugins: mode === 'sequential' ? [{
+      name: 'sequential-permission-baseline',
+      enforce: 'pre',
+      load(id) { if (id === sdkEntry) return sequentialEntry },
+    }] : [],
     worker: { rollupOptions: { output: { inlineDynamicImports: mode === 'inline' } } },
     build: { outDir: path.join(dir, mode), emptyOutDir: true },
   })

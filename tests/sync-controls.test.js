@@ -114,6 +114,161 @@ function device(t) {
   return host
 }
 
+// Hold only the startup marker read. Other calls can inspect storage while refresh is in flight.
+function holdStartup(task) {
+  const ready = Promise.withResolvers()
+  const read = task.db.getOptional
+  task.db.ready = false
+  task.db.getOptional = async (...args) => {
+    task.db.getOptional = read
+    await ready.promise
+    task.db.ready = true
+    return read(...args)
+  }
+  return ready
+}
+
+test('overlapping refreshes share one early RPC and wait for SQLite before opening the task', async (t) => {
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  const ready = holdStartup(task)
+  let calls = 0
+  host.access = async () => { calls++; return true }
+  const first = task.refresh()
+  const second = task.refresh()
+  try {
+    await new Promise(setImmediate)
+    assert.equal(calls, 1)
+    assert.equal((await task.snapshot()).access, 'locked')
+    await assert.rejects(task.save('Too early', 1), /verify access/)
+    assert.equal(host.deliver, undefined)
+  } finally {
+    ready.resolve()
+    await Promise.all([first, second])
+  }
+  assert.equal((await task.snapshot()).title, 'Private server title')
+  assert.equal(calls, 1)
+  assert.equal(host.receipts.size, 0)
+})
+
+test('SQLite startup failure still locks a denied scope and retries a failed marker write', async (t) => {
+  const host = device(t)
+  const original = host.open()
+  await original.refresh()
+  await original.save('Queued before restart', 1)
+  await original.close()
+  const task = host.open()
+  t.after(() => task.close())
+  const ready = holdStartup(task)
+  const write = task.db.writeTransaction
+  task.db.writeTransaction = async () => { throw Error('marker write failed') }
+  const reply = Promise.withResolvers()
+  host.access = () => reply.promise
+  const checking = task.refresh()
+  ready.reject(Error('SQLite startup failed'))
+  await new Promise(setImmediate)
+  reply.resolve(false)
+  await assert.rejects(checking, /marker write failed/)
+  assert.equal((await task.snapshot()).access, 'denied')
+  assert.equal(task.mustMarkDenial, true)
+  task.db.writeTransaction = write
+  host.access = async () => true
+  await task.refresh()
+  assert.equal((await task.snapshot()).status, 'loading')
+  assert.equal(await task.db.getNextCrudTransaction(), null)
+  assert.equal(host.receipts.size, 0)
+})
+
+test('a persisted marker requires a new access check after the engine clear', async (t) => {
+  const host = device(t)
+  const original = host.open()
+  await original.refresh()
+  await original.save('Discard this queued title', 1)
+  await original.setDenied()
+  await original.close()
+  const task = host.open()
+  t.after(() => task.close())
+  const ready = holdStartup(task)
+  const events = []
+  const clear = task.db.disconnectAndClear
+  task.db.disconnectAndClear = async () => { await clear(); events.push('cleared') }
+  host.access = async () => {
+    events.push('access')
+    return events.length === 1
+  }
+  const checking = task.refresh()
+  try {
+    await new Promise(setImmediate)
+    assert.deepEqual(events, ['access'])
+    assert.equal((await task.snapshot()).access, 'denied')
+  } finally {
+    ready.resolve()
+    await checking
+  }
+  assert.deepEqual(events, ['access', 'cleared', 'access'])
+  assert.equal((await task.snapshot()).access, 'denied')
+  assert.equal(await task.db.getNextCrudTransaction(), null)
+  assert.equal(host.receipts.size, 0)
+})
+
+test('startup checks the login and the original token expiry again at the join', async (t) => {
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  let ready = holdStartup(task)
+  let checking = task.refresh()
+  await new Promise(setImmediate)
+  host.session.access_token = token()
+  ready.resolve()
+  await assert.rejects(checking, /login changed/)
+  host.session.expires_at = Math.floor(Date.now() / 1000)
+  ready = holdStartup(task)
+  checking = task.refresh()
+  await new Promise(setImmediate)
+  host.session.expires_at += 300
+  ready.resolve()
+  await assert.rejects(checking, /renew this session/)
+  assert.equal((await task.snapshot()).access, 'locked')
+  assert.equal(host.deliver, undefined)
+})
+
+test('a concurrent denial supersedes an earlier startup grant even when the marker is cleared', async (t) => {
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  const ready = holdStartup(task)
+  const checking = task.refresh()
+  await new Promise(setImmediate)
+  await task.setDenied()
+  ready.resolve()
+  await checking
+  assert.equal((await task.snapshot()).access, 'denied')
+  assert.equal(host.deliver, undefined)
+})
+
+test('rollout-controlled startup checks access only after cleanup and flag refresh', async (t) => {
+  const host = device(t)
+  const events = []
+  const task = host.open(new SyncRollout({ readPolicy: async () => {
+    events.push('rollout')
+    return host.policy
+  } }))
+  t.after(() => task.close())
+  const ready = holdStartup(task)
+  host.access = async () => { events.push('access'); return true }
+  const checking = task.refresh()
+  try {
+    await new Promise(setImmediate)
+    assert.deepEqual(events, [])
+  } finally {
+    ready.resolve()
+    await checking
+  }
+  assert.deepEqual(events, ['rollout', 'access'])
+  assert.equal((await task.snapshot()).editing, 'enabled')
+})
+
 test('closing a task removes its database and rollout listeners', async (t) => {
   const host = device(t)
   const rollout = new SyncRollout({ readPolicy: host.readPolicy })

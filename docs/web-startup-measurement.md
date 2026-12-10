@@ -15,7 +15,7 @@ Bundling the SQLite worker’s JavaScript into one file gave essentially the sam
 | Warm access RPC | 103.1 / 106.1 | 103.4 / 104.2 |
 | Warm access reply → editable title | 153.7 / 187.7 | 160.9 / 169.0 |
 
-After navigation the app restores the signed-in session and creates the task-scoped SQLite worker. The SDK initializes SQLite and checks for a pending purge before sending the access RPC. Once access is verified, it writes a renewed lease and connects PowerSync. A fresh profile then waits for the task's first local projection. In the split build, the gateway saw cold stream requests start 50.1 ms after the access reply at p50. The stream took another 105.0 ms to send its first bytes to the gateway. The editable title appeared 110.4 ms after those bytes at p50. Those bytes can contain stream metadata. On warm reopen the local row already exists, and the screen still opens a fresh worker, verifies access, and reconnects before showing the title.
+In this bundling experiment, the app restored the signed-in session and created the task-scoped SQLite worker. Both builds initialized SQLite and checked for a pending purge before sending the access RPC. Once access is verified, it writes a renewed lease and connects PowerSync. A fresh profile then waits for the task's first local projection. In the split build, the gateway saw cold stream requests start 50.1 ms after the access reply at p50. The stream took another 105.0 ms to send its first bytes to the gateway. The editable title appeared 110.4 ms after those bytes at p50. Those bytes can contain stream metadata. On warm reopen the local row already exists, and the screen still opens a fresh worker, verifies access, and reconnects before showing the title.
 
 The inline build removes separate requests for the IndexedDB VFS, its helper and WA-SQLite JavaScript. The cold worker loads about 171 KB of JavaScript across four files in the split build and 515 KB in one file in the inline build. The 2.28 MB WA-SQLite binary stays a separate fetch. The six cold paired deltas (inline minus split) were +588.3, −90.6, −51.6, −398.4, +209.5 and +166.8 ms. The split build keeps unused SQLite variants outside the worker's initial JavaScript.
 
@@ -30,3 +30,22 @@ npm run --silent benchmark:web -- --startup > /tmp/editferry-web-startup.json
 The runner alternates order over six pairs, with a new Chromium process and storage profile per arm and a disposable loopback backend. The only build override is Vite worker output's `inlineDynamicImports` setting. Cold time starts at navigation with a valid test session and empty application storage. Warm time starts at Open task after the first measured navigation and offline shell activation, in the same profile. Both endpoints use the first animation frame with the expected editable title. REST and sync requests receive 100 ms of added delay. Static assets have no added delay and are served uncompressed.
 
 Measured on the shared Linux host with a Ryzen 7 PRO 8700GE, Node 24.24.0, and headless Chromium 159.0.8154.6 at 1280 × 800. Each p95 is the slowest of six samples. Stage percentiles come from separate distributions and do not add up to the total. The worker interval includes SQLite initialization, local checks and request preparation. The gateway stamps stream arrivals on the host clock. A shared host, one task, and loopback delivery limit what these results say about browser or network performance elsewhere.
+
+## Overlapping the permission check with SQLite startup
+
+Across 12 alternating pairs on the same task screen, starting the access RPC during SQLite startup reduced median time to the first editable title by 106 ms cold and 99 ms on reopen. Both arms used the split worker, the same gateway and the same 100 ms delay per REST or sync request. The runner substituted the sequential SDK entry from `c9531e7` for the baseline build.
+
+| Elapsed time in ms | Sequential p50 / p95 | Overlap p50 / p95 |
+| --- | ---: | ---: |
+| Cold navigation → editable title | 897.0 / 1,177.1 | 791.4 / 1,091.0 |
+| Cold worker creation → access request | 243.5 / 538.4 | 2.0 / 2.6 |
+| Cold access request → reply | 103.7 / 124.3 | 102.4 / 109.2 |
+| Cold access reply → editable title | 233.0 / 313.1 | 407.0 / 574.4 |
+| Warm Open task click → editable title | 348.3 / 364.6 | 249.1 / 265.3 |
+| Warm worker creation → access request | 86.3 / 98.3 | 0.8 / 1.0 |
+| Warm access request → reply | 103.3 / 104.3 | 103.2 / 103.9 |
+| Warm access reply → editable title | 155.1 / 158.8 | 143.7 / 159.5 |
+
+The first cold title appeared sooner in 9 of 12 pairs and the warm title in all 12. The cold reply now arrives while SQLite is still opening. Cold timings varied on the shared host. In an exploratory six-pair run, overlap improved all six warm reopens but only two cold opens.
+
+Refresh still waits for the local revocation check before applying permission. If startup finds a persisted purge marker, it clears the engine and checks permission again. Rollout-controlled sessions retain their cleanup → rollout → access order. To repeat the permission comparison with the local prerequisites above, run `node tests/performance/startup.js --permission`. Its JSON includes each pair and the stage timings.
