@@ -1,6 +1,6 @@
 # Task-title upload scheduling in local Chromium
 
-The task-title pilot now checks for the next queued edit sooner. In local Chromium tests on 10 December 2026, the median wait between clicking Save and seeing an editable title marked **Synced** fell from **966 ms to 665 ms**. The slowest 5% still took about **1.68 seconds**. The test ran 24 online saves with each setting.
+The task-title pilot now checks for the next queued edit sooner. In local Chromium tests on 10 December 2026, the median wait between clicking Save and seeing an editable title marked **Synced** fell from **966 ms to 665 ms**. With either setting, 95% of saves reached that point within **1.68 seconds**. The test ran 24 online saves with each setting.
 
 The change sets PowerSync’s upload throttle to 250 ms. Its default is 1,000 ms. For the six first saves after reopening the screen, the median wait fell from 1,416 ms to 666 ms. For the 18 immediate follow-up saves, it fell from 965 ms to 582 ms. An earlier six-pair run also found a shorter median, from 966 ms to 732 ms.
 

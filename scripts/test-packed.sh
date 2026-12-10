@@ -2,16 +2,15 @@
 # Test the packed SDK or run a local benchmark. The selected revision defaults to the current commit.
 set -euo pipefail
 
-benchmark=
-benchmark_args=()
+benchmark=()
 if [[ ${1:-} == --benchmark ]]; then
-  benchmark=run
+  benchmark=(tests/performance/run.js)
   shift
   if [[ ${1:-} == --startup ]]; then
-    benchmark=startup
+    benchmark=(tests/performance/startup.js)
     shift
   elif [[ ${1:-} == --upload-profile ]]; then
-    benchmark_args=(--upload-profile)
+    benchmark+=(--upload-profile)
     shift
   fi
 fi
@@ -27,9 +26,9 @@ trap 'rm -rf -- "$scratch"' EXIT
 # Keep existing test installations usable. A fresh machine only needs the public binaries.
 auth_bin=${EDITFERRY_AUTH_BIN:-$(command -v auth || true)}
 rest_bin=${EDITFERRY_POSTGREST_BIN:-$(command -v postgrest || true)}
-if [[ -n "$benchmark" && -z "$rest_bin" ]]; then
+if [[ -n "${benchmark[0]:-}" && -z "$rest_bin" ]]; then
   bash "$root/tests/live/mobile/install-tools.sh" --postgrest-only "$scratch/backend" >&2
-elif [[ -z "$benchmark" && ( -z "$auth_bin" || -z "$rest_bin" ) ]]; then
+elif [[ -z "${benchmark[0]:-}" && ( -z "$auth_bin" || -z "$rest_bin" ) ]]; then
   bash "$root/tests/live/mobile/install-tools.sh" --backend-only "$scratch/backend" >&2
 fi
 export EDITFERRY_AUTH_BIN=${auth_bin:-$scratch/backend/auth}
@@ -45,8 +44,8 @@ if [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
   PLAYWRIGHT_SKIP_BROWSER_GC=1 ./node_modules/.bin/playwright-core install --only-shell chromium >&2
 fi
 
-if [[ -n "$benchmark" ]]; then
-  node "tests/performance/$benchmark.js" ${benchmark_args[@]+"${benchmark_args[@]}"}
+if [[ -n "${benchmark[0]:-}" ]]; then
+  node "${benchmark[@]}"
   exit
 fi
 
