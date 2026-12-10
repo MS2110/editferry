@@ -3,6 +3,7 @@
 set -euo pipefail
 
 benchmark=()
+live=(tests/live/run.js)
 if [[ ${1:-} == --benchmark ]]; then
   benchmark=(tests/performance/run.js)
   shift
@@ -19,9 +20,12 @@ if [[ ${1:-} == --benchmark ]]; then
     benchmark+=(--desktop)
     shift
   fi
+elif [[ ${1:-} == --upgrade ]]; then
+  live+=(--upgrade)
+  shift
 fi
 if (( $# > 1 )); then
-  echo 'Usage: test-packed.sh [--benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
+  echo 'Usage: test-packed.sh [--upgrade | --benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)
@@ -76,4 +80,4 @@ node --test tests/persistence/run.js
 if [[ "${EDITFERRY_TEST_DESKTOP:-}" == 1 ]]; then
   npm ci --prefix examples/desktop --no-audit --no-fund
 fi
-node tests/live/run.js
+node "${live[@]}"
