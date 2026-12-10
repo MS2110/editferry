@@ -20,12 +20,12 @@ if [[ ${1:-} == --benchmark ]]; then
     benchmark+=(--desktop)
     shift
   fi
-elif [[ ${1:-} == --upgrade || ${1:-} == --task-scale || ${1:-} == --mobile-browser || ${1:-} == --mobile-renewal || ${1:-} == --mobile-outage ]]; then
+elif [[ ${1:-} == --shell-update || ${1:-} == --upgrade || ${1:-} == --task-scale || ${1:-} == --mobile-browser || ${1:-} == --mobile-renewal || ${1:-} == --mobile-outage ]]; then
   live+=("$1")
   shift
 fi
 if (( $# > 1 )); then
-  echo 'Usage: test-packed.sh [--upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
+  echo 'Usage: test-packed.sh [--shell-update | --upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)
@@ -75,7 +75,7 @@ node --input-type=module -e "
     await import(name)
   }
 "
-if [[ ${live[1]:-} == --task-scale ]]; then
+if [[ ${live[1]:-} == --shell-update || ${live[1]:-} == --task-scale ]]; then
   node "${live[@]}"
   exit
 fi

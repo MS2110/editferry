@@ -20,6 +20,7 @@ import { reminderScenarios } from './reminder-scenarios.js'
 import { runMobileAccess } from './mobile/access.js'
 import { mobileTarget } from './mobile/native.js'
 import { checkMobileSessionStorage } from './mobile/session-storage.js'
+import { createShellDeployment, shellUpdateScenario } from './shell-update.js'
 import { ready } from './ready.js'
 import { priorPilot, upgradeScenario, waitForActiveConfig } from './upgrade.js'
 
@@ -31,14 +32,17 @@ const fullOutage = mode === '--mobile-outage'
 const mobileRenewal = (mode === '--mobile-renewal' || fullOutage) && process.argv.length === 3
 const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root, process.env.EDITFERRY_UPGRADE_FROM) : null
 const taskScale = mode === '--task-scale' && process.argv.length === 3
-if (mode && !upgrade && !mobileBrowser && !mobileRenewal && !taskScale && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
-  throw new Error('Usage: node tests/live/run.js [--upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --mobile android|ios <device or simulator ID>]')
+const shellUpdate = mode === '--shell-update' && process.argv.length === 3
+if (mode && !shellUpdate && !upgrade && !mobileBrowser && !mobileRenewal && !taskScale && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
+  throw new Error('Usage: node tests/live/run.js [--shell-update | --upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --mobile android|ios <device or simulator ID>]')
 }
-if ((mobile || mobileBrowser || mobileRenewal || taskScale) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
+if ((mobile || mobileBrowser || mobileRenewal || taskScale || shellUpdate) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
   throw new Error('This scenario uses the RPC transport. Run desktop and Edge checks separately.')
 }
 const mobileTools = path.join(root, 'tests/live/.mobile-tools')
 const dir = await mkdtemp(path.join(tmpdir(), 'editferry-test-'))
+const webBase = shellUpdate ? '/app/' : '/'
+const deployment = shellUpdate ? createShellDeployment(dir) : null
 const children = []
 const browsers = new Set()
 const host = '127.0.0.1'
@@ -106,6 +110,7 @@ let renameRequests = 0
 const uploads = []
 async function serve(req, res) {
   const url = new URL(req.url, origin)
+  if (deployment?.intercept(url.pathname, res)) return
   const routes = [
     ['/auth/v1', authPort],
     ['/rest/v1', restPort],
@@ -169,8 +174,9 @@ async function serve(req, res) {
     req.pipe(upstream)
     return
   }
-  const file = path.resolve(dir, 'web', '.' + (url.pathname === '/' ? '/index.html' : url.pathname))
-  if (!file.startsWith(path.join(dir, 'web') + path.sep)) {
+  const directory = deployment?.directory ?? path.join(dir, 'web')
+  const file = path.resolve(directory, url.pathname.slice(webBase.length) || 'index.html')
+  if (!url.pathname.startsWith(webBase) || !file.startsWith(directory + path.sep)) {
     res.writeHead(404).end()
     return
   }
@@ -319,22 +325,25 @@ async function setup() {
   progress('PowerSync is ready. Building the test clients.')
   const web = path.join(root, mobileRenewal ? 'tests/live/mobile/renewal' : 'examples/web')
   const webConfig = mobileRenewal || taskScale ? 'examples/web/vite.config.js' : 'tests/live/web-config.js'
-  const build = child(
-    process.execPath,
-    [
-      path.join(root, 'node_modules/vite/bin/vite.js'), 'build',
-      '--config', path.join(root, webConfig),
-      '--outDir', path.join(dir, 'web'),
-    ],
-    {
-      VITE_SUPABASE_URL: origin,
-      VITE_SUPABASE_PUBLISHABLE_KEY: publicKey,
-      VITE_POWERSYNC_URL: origin + '/powersync',
-      VITE_EDITFERRY_RENAME_TRANSPORT: useEdge ? 'edge' : 'rpc',
-    },
-    web,
-  )
-  assert.equal((await once(build, 'exit'))[0], 0)
+  for (const release of shellUpdate ? ['release-a', 'release-b'] : ['web']) {
+    const build = child(
+      process.execPath,
+      [
+        path.join(root, 'node_modules/vite/bin/vite.js'), 'build',
+        '--config', path.join(root, webConfig),
+        '--outDir', path.join(dir, release),
+        ...(shellUpdate ? ['--base', webBase, '--assetsDir', release] : []),
+      ],
+      {
+        VITE_SUPABASE_URL: origin,
+        VITE_SUPABASE_PUBLISHABLE_KEY: publicKey,
+        VITE_POWERSYNC_URL: origin + '/powersync',
+        VITE_EDITFERRY_RENAME_TRANSPORT: useEdge ? 'edge' : 'rpc',
+      },
+      web,
+    )
+    assert.equal((await once(build, 'exit'))[0], 0)
+  }
   if (process.env.EDITFERRY_TEST_DESKTOP === '1') {
     const { packageLinux } = await import('../../examples/desktop/package-app.js')
     desktopExecutable = await packageLinux(path.join(dir, 'web'), path.join(dir, 'installed'))
@@ -371,7 +380,7 @@ async function browser(profile, offline = false, beforeLoad) {
   const page = await context.newPage()
   page.setDefaultTimeout(25000)
   await beforeLoad?.(context, page)
-  await page.goto(origin)
+  await page.goto(origin + webBase)
   return { context, page }
 }
 async function closeBrowser(context) {
@@ -783,6 +792,11 @@ try {
         assert.ok(dropped, 'The first successful upload response should be lost.')
         assert.equal(uploads.length, 2, 'The server should acknowledge the original delivery and one retry.')
       },
+    })
+  } else if (shellUpdate) {
+    await shellUpdateScenario({
+      origin, deployment, account, seedTask, browser, closeBrowser, login, rename, see,
+      expectLocalTitle, taskState, sql, countRenameRequests: () => renameRequests,
     })
   } else if (upgrade) {
     await upgradeScenario({
