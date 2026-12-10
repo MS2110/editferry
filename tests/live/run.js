@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import EmbeddedPostgres from 'embedded-postgres'
 import { chromium } from 'playwright-core'
 import { createClient } from '@supabase/supabase-js'
-import { verifyRenameContract } from 'editferry/testing'
+import { verifyDownloadScope, verifyOfflineRename, verifyRenameContract } from 'editferry/testing'
 import { edgeOperations, operations, pilot } from '../../examples/shared/workflow.js'
 import { checkEdgeRename, startRenameEdge } from './edge-rename.js'
 import { reminderScenarios } from './reminder-scenarios.js'
@@ -371,67 +371,78 @@ async function scenarios() {
   const desktop = await browser('device-b')
   await Promise.all([login(phone.page, user), login(desktop.page, user)])
   await Promise.all([see(phone.page, 'First title'), see(desktop.page, 'First title')])
-  const [allowed, wrongWorkspace, unassigned] = await Promise.all([
-    downloadedRows(user, pilot.workspace),
-    downloadedRows(user, randomUUID()),
-    downloadedRows(other, pilot.workspace),
-  ])
-  assert.deepEqual(allowed, [
-    {
+  await verifyDownloadScope({
+    download: ({ viewer, workspace }) => downloadedRows(viewer, workspace),
+    allowed: { viewer: user, workspace: pilot.workspace },
+    wrongWorkspace: { viewer: user, workspace: randomUUID() },
+    unassigned: { viewer: other, workspace: pilot.workspace },
+    expectedRows: [{
       id: pilot.task,
       table: 'editferry_tasks',
       fields: { id: pilot.task, title: 'First title', title_version: 1 },
-    },
-  ])
-  assert.deepEqual(wrongWorkspace, [])
-  assert.deepEqual(unassigned, [])
-  console.log('PASS field projection, workspace and account filtering in the actual download')
-  await phone.page.evaluate(async () => {
-    if (location.protocol !== 'editferry:') await navigator.serviceWorker.ready
+    }],
   })
-  await phone.context.setOffline(true)
-  await rename(phone.page, 'Saved offline')
-  await see(phone.page, 'Saved on this device')
-  await phone.context.close()
-  browsers.delete(phone.context)
-  phone = await browser('device-a', true)
-  await see(phone.page, 'Saved offline')
-  await see(phone.page, 'Saved on this device')
-  const persisted = await sql.query(
-    'select title_version, (select count(*)::int from editferry_private.rename_receipts) as receipts from public.editferry_tasks where id = $1',
-    [pilot.task],
-  )
-  assert.deepEqual(persisted.rows, [{ title_version: 1, receipts: 0 }])
-  console.log(desktopExecutable ? 'PASS installed Linux desktop process restart offline' : 'PASS offline browser process restart')
+  console.log('PASS field projection, workspace and account filtering in the actual download')
 
   async function changeWorkspace(id) {
     await phone.page.getByRole('button', { name: 'Change workspace or task' }).click()
     await phone.page.getByLabel('workspace ID').fill(id)
     await phone.page.getByRole('button', { name: 'Open task' }).click()
   }
-  await changeWorkspace(randomUUID())
-  await see(phone.page, 'Reconnect to verify this device before opening the task.')
-  assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
-  await changeWorkspace(pilot.workspace)
-  await see(phone.page, 'Saved on this device')
-  console.log('PASS offline workspace switch with a queued edit')
+  async function checkWorkspaceAndExpiry() {
+    await changeWorkspace(randomUUID())
+    await see(phone.page, 'Reconnect to verify this device before opening the task.')
+    assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
+    await changeWorkspace(pilot.workspace)
+    await see(phone.page, 'Saved on this device')
+    console.log('PASS offline workspace switch with a queued edit')
 
-  await phone.page.clock.install()
-  await phone.page.clock.fastForward(pilot.windowMs + 1000)
-  await see(phone.page, 'Reconnect to verify this device before opening the task.')
-  assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
-  console.log('PASS offline lease expiry with a queued edit')
-
-  dropAck = true
-  await phone.context.setOffline(false)
-  await see(phone.page, 'Synced')
-  await see(desktop.page, 'Saved offline')
-  assert.ok(dropped && uploads.length >= 2)
-  assert.equal((await sql.query('select title_version from public.editferry_tasks')).rows[0].title_version, 2)
-  assert.equal(
-    (await sql.query('select count(*)::int as n from editferry_private.rename_receipts')).rows[0].n,
-    1,
-  )
+    await phone.page.clock.install()
+    await phone.page.clock.fastForward(pilot.windowMs + 1000)
+    await see(phone.page, 'Reconnect to verify this device before opening the task.')
+    assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
+    console.log('PASS offline lease expiry with a queued edit')
+  }
+  await verifyOfflineRename({
+    title: 'Saved offline',
+    async saveOffline(title) {
+      await phone.page.evaluate(async () => {
+        if (location.protocol !== 'editferry:') await navigator.serviceWorker.ready
+      })
+      await phone.context.setOffline(true)
+      await rename(phone.page, title)
+    },
+    async restartOffline() {
+      await phone.context.close()
+      browsers.delete(phone.context)
+      phone = await browser('device-a', true)
+    },
+    async expectPending(title) {
+      await see(phone.page, title)
+      await see(phone.page, 'Saved on this device')
+    },
+    beforeReconnect: checkWorkspaceAndExpiry,
+    async reconnectWithLostReply() {
+      dropAck = true
+      await phone.context.setOffline(false)
+    },
+    async expectSynced(title) {
+      await see(phone.page, 'Synced')
+      await see(phone.page, title)
+    },
+    expectPeerTitle: (title) => see(desktop.page, title),
+    readDelivery: async () => ({ lostReply: dropped, attempts: uploads.length }),
+    async readServer() {
+      const result = await sql.query(
+        `select title, title_version as version,
+         (select count(*)::int from editferry_private.rename_receipts where actor = $2) as receipts
+         from public.editferry_tasks where id = $1`,
+        [pilot.task, user.id],
+      )
+      return result.rows[0]
+    },
+  })
+  console.log(desktopExecutable ? 'PASS installed Linux desktop process restart offline' : 'PASS offline browser process restart')
   console.log('PASS reconnect, lost acknowledgement and second-device delivery')
 
   await phone.context.setOffline(true)

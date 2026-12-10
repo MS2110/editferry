@@ -45,3 +45,34 @@ export async function verifyRenameContract({
   )
   assert.equal(accepted.version, before.version + 1)
 }
+
+// Inspect the completed download, including all columns, before UI filtering.
+export async function verifyDownloadScope({ download, allowed, wrongWorkspace, unassigned, expectedRows }) {
+  assert.ok(expectedRows.length, 'Give the allowed account at least one visible test record')
+  assert.deepEqual(await download(allowed), expectedRows, 'Check every field sent to the allowed account')
+  assert.deepEqual(await download(wrongWorkspace), [], 'The other workspace must receive no test records')
+  assert.deepEqual(await download(unassigned), [], 'The unassigned account must receive no test records')
+}
+
+// Each callback drives the adopter’s real UI, backend or network fault fixture.
+export async function verifyOfflineRename({
+  title, saveOffline, restartOffline, expectPending, beforeReconnect,
+  reconnectWithLostReply, expectSynced, expectPeerTitle, readServer, readDelivery,
+}) {
+  const before = await readServer()
+  assert.notEqual(title, before.title, 'Choose a new title for the disposable task')
+  await saveOffline(title)
+  await expectPending(title)
+  await restartOffline()
+  await expectPending(title)
+  assert.deepEqual(await readServer(), before, 'The edit must still be local after a cold launch')
+  if (beforeReconnect) await beforeReconnect()
+  await reconnectWithLostReply()
+  await expectSynced(title)
+  await expectPeerTitle(title)
+  const { lostReply, attempts } = await readDelivery()
+  assert.ok(lostReply && attempts >= 2, 'The first accepted response must be lost and the edit retried')
+  assert.deepEqual(await readServer(), {
+    title, version: before.version + 1, receipts: before.receipts + 1,
+  }, 'Retry must produce exactly one logical rename')
+}

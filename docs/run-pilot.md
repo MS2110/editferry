@@ -114,6 +114,13 @@ For a standalone Vite client, the [working Vite configuration](../examples/web/v
 
 The package exports `verifyRenameContract` from `editferry/testing` for Node tests. Pass your app's `client`, `scope`, `operations`, an `unassigned: { client, actor }` test account, a distinct valid `title`, and `readServerTitle()` returning `{ title, version }`. It renames the disposable fixture through your authorized operation and checks isolation, concurrent duplicate deliveries, replay after commit and stale-revision conflicts. See its use in the [live test](../tests/live/run.js).
 
+The same test module exports two more checks for your own app:
+
+- `verifyDownloadScope` compares every row and field actually sent to a device with the list you allow. Supply an assigned user, an unassigned user, and a request for the wrong workspace. Read the downloaded payload before your UI hides fields.
+- `verifyOfflineRename` drives your app through an offline save, full restart, and a reconnect with a lost reply. Supply callbacks that operate your real screens, read the disposable server row and count accepted edits. The check confirms the server stayed unchanged while offline and the other device saw exactly one rename on reconnect. Use `beforeReconnect` to check your own expiry and workspace rules.
+
+[Typed fixture interfaces](../packages/editferry/testing.d.ts) · [Complete two-device example](../tests/live/run.js)
+
 ## Test the packed release
 
 From a local Git checkout, set the three executable paths in **Reproduce the checks** and use Node 24. Run `./scripts/test-packed.sh`. This checks the current commit in a temporary directory, packs the SDK, removes the workspace copy, then runs the SQL and two-client tests against the contents of the tarball. Pass a commit or tag as the first argument to check another version. Add `EDITFERRY_RENAME_TRANSPORT=edge` to exercise the Edge Function with Deno. Add `EDITFERRY_TEST_DESKTOP=1` on a Linux desktop to include the packaged app.
