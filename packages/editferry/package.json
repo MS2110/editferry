@@ -28,6 +28,7 @@
     "index.d.ts",
     "rollout.js",
     "sync-status.js",
+    "task-rpc.js",
     "LICENSE",
     "testing.js",
     "testing.d.ts"

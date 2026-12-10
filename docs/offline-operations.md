@@ -45,7 +45,11 @@ The pilot's Edge Function rejects an unsupported request version without applyin
 
 ## Pilot adapter
 
-The [download rules](../powersync/sync-config.yaml) declare the task ID, title and title revision as the permitted projection. The [local schema](../packages/editferry/index.js) adds the access window, draft and queue fields. A host selects the project, actor, workspace and task, sets `windowMs: 15 * 60_000` on `TaskSession`, and supplies its Supabase client and these callbacks. [Example adapter](../examples/shared/workflow.js)
+For functions that follow the pilot contract, pass `operations: createTaskRpcOperations()` to `TaskSession`. Import the helper from `editferry`. Both calls use the app's Supabase client and send `p_actor`, `p_workspace` and `p_task`. Rename also sends `p_operation` (the same ID on every retry), `p_base` (the revision the user edited) and `p_title`.
+
+The read function returns true or false. A 403 from that function means read access was removed and the device should clear this scope. If your gateway can also return 403 for a temporary outage, use your own access callback so only confirmed loss of read access clears the data. A 403 from the rename function triggers a fresh read check. An unreachable service leaves the edit queued. A successful rename call returns one of the outcomes in the table above.
+
+For functions with a different signature, provide the following callbacks. Keep the app's checks and receipt transaction in its server operation. [Example adapter](../examples/shared/workflow.js) · [Download rules](../powersync/sync-config.yaml)
 
 ```js
 const operations = {

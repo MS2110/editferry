@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { operations } from '../examples/shared/workflow.js'
 import { PGlite } from '@electric-sql/pglite'
-import { databaseName, TaskSession } from 'editferry'
+import { createTaskRpcOperations, databaseName, TaskSession } from 'editferry'
 
 test('pilot SQL enforces the title projection, scope, revision and retry contract', async (t) => {
   const db = new PGlite()
@@ -120,4 +120,34 @@ test('pilot access requires an explicit denial before removing the cache', async
   assert.equal(await operations.access(rpc(null, 403), {}), false)
   assert.equal(await operations.access(rpc(true), {}), true)
   await assert.rejects(operations.access(rpc(null, 503), {}), /Cannot verify/)
+})
+
+test('a refused rename checks read access before clearing a scope', async () => {
+  const operations = createTaskRpcOperations({ access: 'read_title', rename: 'save_title' })
+  const scope = { actor: randomUUID(), workspace: randomUUID(), task: randomUUID() }
+  const operation = randomUUID()
+  const edit = { base: 2, title: 'Review the plans' }
+  const scopeArgs = { p_actor: scope.actor, p_workspace: scope.workspace, p_task: scope.task }
+  for (const [access, expected] of [[true, 'rejected'], [false, 'denied'], [null, 'unavailable']]) {
+    const calls = []
+    const client = {
+      rpc(name, args) {
+        calls.push([name, args])
+        return {
+          abortSignal(signal) {
+            assert.ok(signal instanceof AbortSignal)
+            if (name === 'save_title') return { status: 403, error: {} }
+            return access === null ? { status: 503, error: {} } : { status: 200, data: access }
+          },
+        }
+      },
+    }
+    const outcome = operations.rename(client, scope, operation, edit)
+    if (expected === 'unavailable') await assert.rejects(outcome, /Cannot verify/)
+    else assert.deepEqual(await outcome, { status: expected })
+    assert.deepEqual(calls, [
+      ['save_title', { ...scopeArgs, p_operation: operation, p_base: edit.base, p_title: edit.title }],
+      ['read_title', scopeArgs],
+    ])
+  }
 })

@@ -5,6 +5,7 @@ import { Schema, Table, column } from '@powersync/common'
 import { assertEnabled, editingState } from './rollout.js'
 import { checkedRequest, readSyncStatus, recordOutcome } from './sync-status.js'
 export { SyncRollout } from './rollout.js'
+export { createTaskRpcOperations } from './task-rpc.js'
 
 const { text, integer } = column
 export const taskSchema = new Schema({

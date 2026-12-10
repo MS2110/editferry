@@ -23,6 +23,12 @@ export interface TaskOperations<Client> {
   ): Promise<RenameOutcome>
 }
 
+/** Call Supabase functions with the argument names and results of the task-title contract. */
+export function createTaskRpcOperations(names?: {
+  access?: string
+  rename?: string
+}): TaskOperations<Pick<SupabaseClient, 'rpc'>>
+
 export interface RolloutPolicy {
   readonly enabled: boolean
   readonly revision: number
