@@ -15,6 +15,7 @@ import { createClient } from '@supabase/supabase-js'
 import { verifyRenameContract } from 'editferry/testing'
 import { edgeOperations, operations, pilot } from '../../examples/shared/workflow.js'
 import { checkEdgeRename, startRenameEdge } from './edge-rename.js'
+import { reminderScenarios } from './reminder-scenarios.js'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const dir = await mkdtemp(path.join(tmpdir(), 'editferry-test-'))
@@ -518,6 +519,7 @@ async function scenarios() {
     },
   })
   console.log('PASS packaged adapter contract, including concurrent duplicate deliveries')
+  await reminderScenarios({ origin, sql, client, unassigned: sessionClient(other), ...pilot, user, phone, desktop, see, rename, downloadedRows })
 }
 
 try {
