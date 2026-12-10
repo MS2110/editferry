@@ -148,7 +148,7 @@ function Editor({ handle, row, update }) {
   )
 }
 
-function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closing }) {
+function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closing, taskOperations }) {
   const [row, setRow] = useState({ access: 'checking' })
   const [connection, setConnection] = useState('')
   const controls = useRef(null)
@@ -195,7 +195,7 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
           client,
           scope,
           endpoint,
-          operations,
+          operations: taskOperations,
           windowMs: pilot.windowMs,
           isCurrent,
         })
@@ -226,6 +226,7 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
     listen,
     activeActor,
     closing,
+    taskOperations,
   ])
   return (
     <>
@@ -248,7 +249,7 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
   )
 }
 
-export function PilotApp({ url, client, endpoint, open, listen }) {
+export function PilotApp({ url, client, endpoint, open, listen, taskOperations = operations }) {
   const [session, setSession] = useState(undefined)
   const [scope, setScope] = useState({ workspace: pilot.workspace, task: pilot.task })
   const [choosing, choose] = useState(false)
@@ -323,7 +324,7 @@ export function PilotApp({ url, client, endpoint, open, listen }) {
               <TaskScreen
                 key={databaseName(selected)}
                 scope={selected}
-                {...{ client, endpoint, open, listen, activeActor, closing }}
+                {...{ client, endpoint, open, listen, activeActor, closing, taskOperations }}
               />
             )}
             {!choosing && <Button onPress={() => choose(true)}>Change workspace or task</Button>}

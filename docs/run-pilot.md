@@ -35,11 +35,18 @@ create publication powersync for table public.editferry_tasks, public.editferry_
 
 Supply only a Supabase publishable key to either client. Log in and wait for the task title and **Synced** on both. The default task matches the SQL fixture. Use **Change workspace or task** to open another granted scope. Keep ports, HTTPS origin and app installation stable between runs so the device reopens the same database.
 
+## Try the Edge Function transport
+
+The desktop web pilot uses the RPC transport by default. To try the Edge Function on a disposable local Supabase stack, apply the pilot migration and run `supabase functions serve editferry-rename-task`. Build the web client with `VITE_EDITFERRY_RENAME_TRANSPORT=edge` in addition to the public settings above. Both builds use the same local queue and application RPC. [Supabase CLI quickstart](https://supabase.com/docs/guides/functions/quickstart)
+
+The function reads the project's built-in `SUPABASE_URL` and default publishable key, with the legacy anon key as a fallback for older local stacks. The browser sends the current user's bearer token through `supabase.functions.invoke`. The function checks the user with Auth and forwards the token to the rename RPC. Privileged receipt access stays inside the database transaction. There is no service-role key or direct database connection in the client or this function. [Supabase function environment variables](https://supabase.com/docs/guides/functions/secrets)
+
 ## Reproduce the checks
 
 - `npm test` exercises the migration's permissions, projection, receipt replay, conflicts, account checks and the client's lease boundaries.
 - `npm run bundle:mobile` exports the iOS and Android Hermes bundles. An installed-device run is a separate check.
 - With Node 24, install the live harness with `npm ci --prefix tests/live`. Provide standalone Supabase Auth and PostgREST executables via `EDITFERRY_AUTH_BIN` and `EDITFERRY_POSTGREST_BIN`, and a Chromium executable via `EDITFERRY_CHROMIUM`. Run `node tests/live/run.js` as an ordinary user. The harness provisions disposable PostgreSQL databases, runs real auth, RPC and replication services, builds the desktop app and uses separate browser profiles. Credentials are generated for that run. It cleans up the processes and profiles on completion. The tested standalone binaries are available from the [Supabase Auth 2.198.0 release](https://github.com/supabase/auth/releases/tag/v2.198.0) and the [PostgREST 16.6 release](https://github.com/PostgREST/postgrest/releases/tag/v16.6).
+- With Deno 2 available, run `EDITFERRY_RENAME_TRANSPORT=edge node tests/live/run.js` with the same prerequisites. Set `EDITFERRY_DENO_BIN` if Deno is outside your PATH. This adds the real function handler in a loopback Deno process and routes browser uploads through it. The checks cover a dropped acknowledgement with a second profile observing the single accepted revision, concurrent calls, a fresh session for the original actor, a mismatched account, changed grants, and the shared receipt across Edge and RPC delivery.
 
 | Device check | Expected observation |
 | --- | --- |

@@ -34,3 +34,15 @@ export const operations = {
     })
   },
 }
+
+export const edgeOperations = {
+  access: operations.access,
+  async rename(client, scope, operation, { base, title }) {
+    const { data, error } = await client.functions.invoke('editferry-rename-task', {
+      body: { version: 1, ...params(scope), p_operation: operation, p_base: base, p_title: title },
+      timeout: 8000,
+    })
+    if (error) throw new Error('Cannot deliver the task edit.')
+    return data
+  },
+}

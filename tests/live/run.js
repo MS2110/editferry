@@ -13,13 +13,16 @@ import EmbeddedPostgres from 'embedded-postgres'
 import { chromium } from 'playwright-core'
 import { createClient } from '@supabase/supabase-js'
 import { verifyRenameContract } from 'editferry/testing'
-import { operations, pilot } from '../../examples/shared/workflow.js'
+import { edgeOperations, operations, pilot } from '../../examples/shared/workflow.js'
+import { checkEdgeRename, startRenameEdge } from './edge-rename.js'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const dir = await mkdtemp(path.join(tmpdir(), 'editferry-test-'))
 const children = []
 const browsers = new Set()
 const host = '127.0.0.1'
+const useEdge = process.env.EDITFERRY_RENAME_TRANSPORT === 'edge'
+const renamePath = useEdge ? '/functions/v1/editferry-rename-task' : '/rest/v1/rpc/editferry_rename_task'
 async function freePort() {
   const socket = createServer()
   socket.listen(0, host)
@@ -44,7 +47,7 @@ const postgres = new EmbeddedPostgres({
   onError() {},
   postgresFlags: ['-c', 'wal_level=logical', '-c', 'listen_addresses=127.0.0.1', '-k', dir],
 })
-let sql, gateway
+let sql, gateway, edgePort
 function child(bin, args, env, cwd = dir) {
   const proc = spawn(bin, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(proc)
@@ -60,12 +63,12 @@ function child(bin, args, env, cwd = dir) {
   proc.on('error', () => {})
   return proc
 }
-async function ready(name, url, proc) {
+async function ready(name, url, proc, init) {
   for (let i = 0; i < 100; i++) {
     if (proc.exitCode !== null || !proc.pid)
       throw new Error(name + ' failed to start. ' + (proc.diagnostic || ''))
     try {
-      if ((await fetch(url)).ok) return
+      if ((await fetch(url, init)).ok) return
     } catch {
       /* Still starting. */
     }
@@ -84,6 +87,7 @@ async function serve(req, res) {
     ['/rest/v1', restPort],
     ['/powersync', syncPort],
   ]
+  if (edgePort) routes.push(['/functions/v1', edgePort])
   for (const [prefix, port] of routes) {
     if (!url.pathname.startsWith(prefix + '/')) continue
     const upstream = request(
@@ -95,7 +99,7 @@ async function serve(req, res) {
         headers: req.headers,
       },
       (response) => {
-        if (url.pathname.endsWith('/rpc/editferry_rename_task') && response.statusCode === 200) {
+        if (url.pathname === renamePath && response.statusCode === 200) {
           uploads.push(response.statusCode)
           if (dropAck) {
             dropAck = false
@@ -203,6 +207,7 @@ async function setup() {
     PGRST_JWT_SECRET: JSON.stringify({ keys: [pub] }),
   })
   await ready('PostgREST', 'http://' + host + ':' + restPort + '/', rest)
+  if (useEdge) edgePort = await startRenameEdge({ root, freePort, child, ready, origin, publicKey })
   await writeFile(
     path.join(dir, 'sync-config.yaml'),
     await readFile(path.join(root, 'powersync/sync-config.yaml')),
@@ -240,6 +245,7 @@ async function setup() {
       VITE_SUPABASE_URL: origin,
       VITE_SUPABASE_PUBLISHABLE_KEY: publicKey,
       VITE_POWERSYNC_URL: origin + '/powersync',
+      VITE_EDITFERRY_RENAME_TRANSPORT: useEdge ? 'edge' : 'rpc',
     },
     web,
   )
@@ -470,7 +476,7 @@ async function scenarios() {
     client,
     scope: { project: origin, actor: user.id, task: pilot.task, workspace: pilot.workspace },
     unassigned: { client: sessionClient(other), actor: other.id },
-    operations,
+    operations: useEdge ? edgeOperations : operations,
     title: 'Contract check',
     async readServerTitle() {
       const { data, error } = await client
@@ -488,6 +494,7 @@ async function scenarios() {
 try {
   await setup()
   await scenarios()
+  if (useEdge) await checkEdgeRename({ origin, publicKey, sql, account })
 } finally {
   await Promise.all([...browsers].map((browser) => browser.close()))
   gateway?.closeAllConnections()

@@ -2,6 +2,8 @@
 
 **Decision for the fictional pilot:** a signed-in user may reopen one assigned task's title on a previously verified device for up to 15 minutes. A successful online check renews the window. It ends sooner if the Supabase session token expires. Squario still needs to approve eligible users, fields, devices and duration.
 
+The [offline operation contract](offline-operations.md) describes how to apply the pilot's replay rules to other app operations.
+
 | Question | Pilot decision |
 | --- | --- |
 | What crosses the wire? | The download stream selects task ID, title and title revision. The grant joins the authenticated user to the task. The requested workspace and task further narrow the selection. Private notes and other fields have no download path. |
