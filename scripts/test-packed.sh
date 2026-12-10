@@ -27,6 +27,7 @@ node --input-type=module -e "
   }
 "
 npm test
+node --test tests/persistence/run.js
 if [[ "${EDITFERRY_TEST_DESKTOP:-}" == 1 ]]; then
   npm ci --prefix examples/desktop --no-audit --no-fund
 fi

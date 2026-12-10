@@ -123,7 +123,7 @@ The same test module exports two more checks for your own app:
 
 ## Test the packed release
 
-From a local Git checkout, set the three executable paths in **Reproduce the checks** and use Node 24. Run `./scripts/test-packed.sh`. This checks the current commit in a temporary directory, packs the SDK, removes the workspace copy, then runs the SQL and two-client tests against the contents of the tarball. Pass a commit or tag as the first argument to check another version. Add `EDITFERRY_RENAME_TRANSPORT=edge` to exercise the Edge Function with Deno. Add `EDITFERRY_TEST_DESKTOP=1` on a Linux desktop to include the packaged app.
+From a local Git checkout, set the three executable paths in **Reproduce the checks** and use Node 24. Run `./scripts/test-packed.sh`. This checks the current commit in a temporary directory, packs the SDK, removes the workspace copy, then runs the SQL, storage recovery and two-client tests against the contents of the tarball. The storage tests reopen a database made by the original alpha, interrupt an upgrade and run the device out of space. The clone needs the pilot branch history for that check. [Storage test details](pilot-persistence.md) Pass a commit or tag as the first argument to check another version. Add `EDITFERRY_RENAME_TRANSPORT=edge` to exercise the Edge Function with Deno. Add `EDITFERRY_TEST_DESKTOP=1` on a Linux desktop to include the packaged app.
 
 The reminder tests cover the case where a scheduled job changes the same field, a retry after the provider accepted a request, and a missed webhook. The standalone scheduler test also runs the actual clock. [Server examples and test instructions](../examples/server/README.md)
 
