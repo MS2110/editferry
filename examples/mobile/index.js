@@ -18,16 +18,16 @@ const storage = {
 }
 const client = url && key && createClient(url, key, { auth: { storage, detectSessionInUrl: false } })
 const open = (dbFilename) => new PowerSyncDatabase({ schema: taskSchema, database: { dbFilename } })
-function listen(wake) {
-  const app = AppState.addEventListener('change', (state) => {
-    if (state === 'active') wake()
-  })
-  const unsubscribe = NetInfo.addEventListener((state) => {
-    if (state.isConnected) wake()
-  })
-  return () => {
-    app.remove()
-    unsubscribe()
-  }
+const platform = {
+  isForeground: () => AppState.currentState == null || AppState.currentState === 'active',
+  subscribeForeground(listener) {
+    const subscription = AppState.addEventListener('change', (state) => listener(state === 'active'))
+    return () => subscription.remove()
+  },
+  subscribeReconnect(listener) {
+    return NetInfo.addEventListener((state) => {
+      if (state.isConnected) listener()
+    })
+  },
 }
-registerRootComponent(() => <PilotApp {...{ url, client, endpoint, open, listen }} />)
+registerRootComponent(() => <PilotApp {...{ url, client, endpoint, open, platform }} />)

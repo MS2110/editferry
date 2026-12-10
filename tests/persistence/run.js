@@ -758,9 +758,20 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
       }
       await visibility('hidden')
       await page.getByText('Verifying task access…', { exact: true }).waitFor()
-      assert.equal(await page.getByText('Proposal from the screen', { exact: true }).count(), 0)
+      const proposal = page.getByText('Proposal from the screen', { exact: true })
+      await proposal.waitFor({ state: 'detached', timeout: 3000 })
+      const reads = await run(() => {
+        fixture.screen.checkAccess = () => new Promise((resolve) => {
+          fixture.screen.allowAccess = () => resolve(true)
+        })
+        return fixture.screen.snapshotReads
+      })
       await visibility('visible')
-      await page.getByText('Proposal from the screen', { exact: true }).waitFor()
+      await page.waitForFunction(() => Boolean(fixture.screen.allowAccess))
+      assert.equal(await run(() => fixture.screen.snapshotReads), reads)
+      assert.equal(await proposal.count(), 0)
+      await run(() => fixture.screen.allowAccess())
+      await proposal.waitFor()
     },
   )
 })

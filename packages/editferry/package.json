@@ -9,6 +9,10 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
+    "./react": {
+      "types": "./react.d.ts",
+      "default": "./react.js"
+    },
     "./testing": {
       "types": "./testing.d.ts",
       "default": "./testing.js"
@@ -24,12 +28,18 @@
     "base64-js": "1.5.1"
   },
   "peerDependencies": {
-    "@supabase/supabase-js": "^2.120.0"
+    "@supabase/supabase-js": "^2.120.0",
+    "react": "^18.0.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true }
   },
   "description": "Experimental PowerSync task-title integration for existing Supabase clients.",
   "files": [
     "index.js",
     "index.d.ts",
+    "react.js",
+    "react.d.ts",
     "rollout.js",
     "sync-status.js",
     "task-rpc.js",

@@ -124,7 +124,7 @@ Expo prebuild, native module discovery and release Hermes bundle embedding passe
 
 From Editferry, run `npm pack --workspace editferry --pack-destination /tmp`. In a separate web app, install the resulting tarball and `@powersync/web@2.7.2` alongside your existing Supabase JS client. The pilot package reads one task title from `editferry_tasks` using `id`, `title` and `title_version`. The integer revision advances once per accepted rename.
 
-In a new Vite app, you can reproduce the example's dependency versions with these commands. The web build uses `react-native-web` to resolve PowerSync's React Native imports and needs matching `react` and `react-dom` versions even if your screen uses plain JavaScript.
+In a new Vite app, you can reproduce the example's dependency versions with these commands. Use your app's copy of React with `editferry/react` (React 18 or 19). React is an optional peer of the SDK. The PowerSync web build uses `react-native-web` to resolve its React Native imports.
 
 ```sh
 npm pkg set type=module
@@ -133,28 +133,49 @@ npm install react@19.2.0 react-dom@19.2.0 react-native-web@0.21.4
 npm install --save-dev vite@7.3.8 vite-plugin-wasm@3.5.0
 ```
 
-```js
-import { createTaskRpcOperations, databaseName, taskSchema, TaskSession } from 'editferry'
-import { PowerSyncDatabase } from '@powersync/web'
+### Connect your own React screen
 
-// These IDs come from your authenticated account and selected task screen.
-let screenIsActive = true
-const scope = { project: supabaseUrl, actor: userId, workspace: workspaceId, task: taskId }
-const db = new PowerSyncDatabase({
+Give the hook your existing Supabase client, the route's task IDs, and a PowerSync database factory. The hook opens the task for the active Supabase account. Supply the [browser signals](../examples/web/task-platform.js) or wire the same three methods to [Expo AppState and NetInfo](../examples/mobile/index.js). Keep the factory, platform object and task operations stable across renders.
+
+```jsx
+import { createTaskRpcOperations, taskSchema } from 'editferry'
+import { useTaskEditor } from 'editferry/react'
+import { PowerSyncDatabase } from '@powersync/web'
+import { webTaskPlatform } from './task-platform.js'
+import { supabase, supabaseUrl, powerSyncUrl } from './backend.js'
+import { SignIn, RenameForm } from './components.jsx'
+
+const operations = createTaskRpcOperations()
+const open = (dbFilename) => new PowerSyncDatabase({
   schema: taskSchema,
-  database: { dbFilename: databaseName(scope), enableMultiTabs: false }
+  database: { dbFilename, enableMultiTabs: false },
 })
-const task = new TaskSession({
-  db, client: supabase, scope, endpoint: powerSyncUrl, windowMs: 15 * 60_000,
-  operations: createTaskRpcOperations(), isCurrent: () => screenIsActive
-})
+
+export function RepairTask({ workspace, task }) {
+  const { session, row, editor, refresh } = useTaskEditor({
+    client: supabase,
+    selectTask: () => ({ project: supabaseUrl, workspace, task }),
+    endpoint: powerSyncUrl, open, platform: webTaskPlatform, operations, windowMs: 15 * 60_000,
+  })
+  if (session === undefined) return <p>Opening account…</p>
+  if (!session) return <SignIn client={supabase} />
+  return (
+    <>
+      <p role="status">{row.access === 'open' ? row.status : row.access}</p>
+      {editor && row.access === 'open' && row.status !== 'loading' && (
+        <RenameForm key={editor.key} row={row} onSave={editor.save} />
+      )}
+      <button onClick={refresh}>Check again</button>
+    </>
+  )
+}
 ```
+
+In your form, keep the `row.version` seen when editing begins and pass it with the proposed title to `onSave`. Disable saving while the status is `pending` or `paused`, while `waitingForServer` is true, or when `editing` is set to a value other than `enabled`. Render your own messages and controls for conflicts, server rejection, `editor.retry()` and `editor.discard()`. Route a local sign-out button through the hook's `signOut()` to hide the editor immediately. Return `null` from `selectTask` while a mounted screen is offscreen, or unmount the screen. [Pilot UI](../examples/shared/PilotApp.jsx) · [Typed hook interface](../packages/editferry/react.d.ts)
 
 The pilot server accepts titles up to 200 Unicode code points, which is also the session default. If your server accepts 500, pass `maxTitleLength: 500` each time you create a `TaskSession`. The setting must be a positive safe integer. On save, Editferry trims surrounding whitespace and counts the remaining code points, so an emoji such as 🚲 counts as one. If you lower the limit while an edit is pending, replay marks an overlong edit `incompatible` and keeps the original title for the user to review, revise or discard.
 
-Keep one handle per active screen and scope. On open, foreground and reconnect, call `await task.refresh()`. A network failure leaves the last verified lease in place. Subscribe with `task.onSnapshotChange(redraw)` and call `redraw()` once to show the initial value. Have `redraw` read `await task.snapshot()`. Hide the title for locked or denied access. The subscription covers changes to the task, pending edit, access and rollout setting. Also respond to auth changes and lock the screen when the clock reaches `expiresAt`.
-
-Save with `await task.save(newTitle, revisionSeenWhenEditingBegan)`. A `synced` snapshot can still have `waitingForServer` while the accepted revision downloads. Wait for that flag to clear before enabling another rename. On a scope change, hide the old screen, set `screenIsActive = false` and await `task.close()` before opening the next handle. Closing the handle also releases its subscriptions. [Example screen](../examples/shared/PilotApp.jsx)
+The hook checks access before reading on open, foreground and reconnect, and closes the previous handle when the login or selected task changes. Your app still owns login, navigation, UI, local storage selection, offline window, download policy and business writes. Apps using the low-level `TaskSession` can still construct it directly with `databaseName(scope)` and `isCurrent`, subscribe via `onSnapshotChange`, and close it on scope change.
 
 `createTaskRpcOperations()` connects the supplied Supabase client to the two functions in the pilot migration. If your functions have different names and follow the same contract, pass `{ access: 'can_read_my_task', rename: 'rename_my_task' }` to the helper. For other argument names, an Edge Function, or a different response format, supply your own two callbacks. The server still checks permissions, tracks the revision and remembers each accepted edit. [Function arguments and results](offline-operations.md#pilot-adapter) · [Edge example](../examples/shared/workflow.js)
 
