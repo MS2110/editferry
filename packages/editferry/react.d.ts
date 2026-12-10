@@ -10,17 +10,19 @@ export interface TaskEditorPlatform {
 /** Browser visibility and reconnect events for a web or Electron renderer. */
 export const webTaskPlatform: TaskEditorPlatform
 
-/** Pass React Native's AppState and the app's NetInfo instance once at module scope. */
+type NetworkState = { isConnected?: boolean | null; isInternetReachable?: boolean | null }
+
+/** Pass React Native's AppState and either NetInfo or Expo Network once at module scope. */
 export function createNativeTaskPlatform(
   appState: {
     readonly currentState: string | null
     addEventListener(type: 'change', listener: (state: string) => void): { remove(): void }
   },
-  netInfo: {
-    addEventListener(listener: (state: {
-      isConnected: boolean | null
-      isInternetReachable: boolean | null
-    }) => void): () => void
+  network: {
+    addEventListener(listener: (state: NetworkState) => void): () => void
+  } | {
+    getNetworkStateAsync(): Promise<NetworkState>
+    addNetworkStateListener(listener: (state: NetworkState) => void): { remove(): void }
   },
 ): TaskEditorPlatform
 

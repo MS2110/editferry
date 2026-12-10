@@ -148,7 +148,7 @@ npm install --save-dev vite@7.3.8 vite-plugin-wasm@3.5.0
 
 ### Connect your own React screen
 
-Give the hook your existing Supabase client, the route's task IDs and a PowerSync database factory. The hook opens the task for the signed-in account. On the web, import `webTaskPlatform` with the hook. In Expo, import `createNativeTaskPlatform` from `editferry/react` and use `const platform = createNativeTaskPlatform(AppState, NetInfo)` with the libraries your app already uses. Set up the factory, platform and task operations outside the screen so they stay stable across renders. [Expo example](../examples/mobile/index.js)
+Give the hook your existing Supabase client, the route's task IDs and a PowerSync database factory. The hook opens the task for the signed-in account. On the web, import `webTaskPlatform` with the hook. In Expo, use the network library already in your app. With `import * as Network from 'expo-network'`, call `createNativeTaskPlatform(AppState, Network)`. With NetInfo, call `createNativeTaskPlatform(AppState, NetInfo)`. Import the helper from `editferry/react` and set up the platform, database factory and task operations outside the screen so they stay stable across renders. [Expo example](../examples/mobile/index.js)
 
 ```jsx
 import React from 'react'

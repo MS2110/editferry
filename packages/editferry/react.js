@@ -19,7 +19,7 @@ export const webTaskPlatform = {
   },
 }
 
-export function createNativeTaskPlatform(appState, netInfo) {
+export function createNativeTaskPlatform(appState, network) {
   return {
     isForeground: () => appState.currentState === 'active',
     subscribeForeground(listener) {
@@ -28,14 +28,30 @@ export function createNativeTaskPlatform(appState, netInfo) {
     },
     subscribeReconnect(listener) {
       let wasOffline = false
-      return netInfo.addEventListener(({ isConnected, isInternetReachable }) => {
+      function changed({ isConnected, isInternetReachable }) {
         if (isConnected === false || isInternetReachable === false) {
           wasOffline = true
-        } else if (wasOffline && isConnected === true) {
+        } else if (wasOffline && (isConnected === true || isInternetReachable === true)) {
           wasOffline = false
           listener()
         }
+      }
+      if ('addEventListener' in network) return network.addEventListener(changed)
+
+      // Expo Network delivers changes separately from the initial state.
+      let useInitialState = true
+      const subscription = network.addNetworkStateListener(state => {
+        if (state.isConnected == null && state.isInternetReachable == null) return
+        useInitialState = false
+        changed(state)
       })
+      network.getNetworkStateAsync().then(state => {
+        if (useInitialState) changed(state)
+      }, () => {}) // Live events still work when the initial state is unavailable.
+      return () => {
+        useInitialState = false
+        subscription.remove()
+      }
     },
   }
 }

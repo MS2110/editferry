@@ -69,3 +69,55 @@ test('native network notifications trigger one check per reconnect', () => {
   stop()
   assert.equal(onNetwork, null)
 })
+
+function expoNetwork() {
+  const initial = Promise.withResolvers()
+  let onState
+  const network = {
+    getNetworkStateAsync: () => initial.promise,
+    addNetworkStateListener(listener) {
+      onState = listener
+      return { remove() { onState = null } }
+    },
+  }
+  const checks = []
+  const stop = createNativeTaskPlatform({}, network).subscribeReconnect(() => checks.push('reconnect'))
+  return { initial, notify: state => onState?.(state), checks, stop }
+}
+
+test('Expo Network detects reconnect when the app started offline and detaches on close', async () => {
+  const { initial, notify, checks, stop } = expoNetwork()
+  notify({})
+  initial.resolve({ isConnected: false })
+  await initial.promise
+  notify({ isConnected: true })
+  notify({ isConnected: true, isInternetReachable: true })
+  assert.equal(checks.length, 1)
+  stop()
+  notify({ isConnected: false })
+  notify({ isConnected: true })
+  assert.equal(checks.length, 1)
+})
+
+test('Expo Network keeps the latest event when the initial result arrives late', async () => {
+  const { initial, notify, checks, stop } = expoNetwork()
+  notify({ isConnected: false })
+  initial.resolve({ isConnected: true })
+  await initial.promise
+  assert.equal(checks.length, 0)
+  notify({ isConnected: true })
+  assert.equal(checks.length, 1)
+  stop()
+})
+
+test('Expo Network still detects reconnects when the initial state is unavailable', async () => {
+  const { initial, notify, checks, stop } = expoNetwork()
+  initial.reject(new Error('Network state unavailable'))
+  await assert.rejects(initial.promise)
+  notify({ isConnected: true })
+  assert.equal(checks.length, 0)
+  notify({ isInternetReachable: false })
+  notify({ isInternetReachable: true })
+  assert.equal(checks.length, 1)
+  stop()
+})
