@@ -6,6 +6,19 @@ const checkingRow = { access: 'checking' }
 const checkAccessEveryMs = 10_000
 const idle = { row: checkingRow, connection: null, editor: null, refresh: async () => {} }
 
+export const webTaskPlatform = {
+  isForeground: () => document.visibilityState === 'visible',
+  subscribeForeground(listener) {
+    const changed = () => listener(webTaskPlatform.isForeground())
+    document.addEventListener('visibilitychange', changed)
+    return () => document.removeEventListener('visibilitychange', changed)
+  },
+  subscribeReconnect(listener) {
+    window.addEventListener('online', listener)
+    return () => window.removeEventListener('online', listener)
+  },
+}
+
 function sameLogin(left, right) {
   if (!left || !right || left.user.id !== right.user.id) return false
   const id = sessionId(left)

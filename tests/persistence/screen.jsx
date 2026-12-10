@@ -2,7 +2,7 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { PilotApp } from '../../examples/shared/PilotApp.jsx'
 import { pilot } from '../../examples/shared/workflow.js'
-import { webTaskPlatform } from '../../examples/web/task-platform.js'
+import { webTaskPlatform } from 'editferry/react'
 import { SyncRollout, taskSchema } from 'editferry'
 import { PowerSyncDatabase } from '@powersync/web'
 

@@ -5,7 +5,7 @@ import { PowerSyncDatabase } from '@powersync/web'
 import { taskSchema } from 'editferry'
 import { PilotApp } from '../shared/PilotApp.jsx'
 import { edgeOperations } from '../shared/workflow.js'
-import { webTaskPlatform as platform } from './task-platform.js'
+import { webTaskPlatform as platform } from 'editferry/react'
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY

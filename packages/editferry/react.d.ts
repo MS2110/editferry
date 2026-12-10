@@ -7,6 +7,8 @@ export interface TaskEditorPlatform {
   subscribeForeground(listener: (foreground: boolean) => void): () => void
   subscribeReconnect(listener: () => void): () => void
 }
+/** Browser visibility and reconnect events for a web or Electron renderer. */
+export const webTaskPlatform: TaskEditorPlatform
 
 export interface TaskEditorOptions<Client extends Pick<SupabaseClient, 'auth'>> {
   client: Client | null | undefined
