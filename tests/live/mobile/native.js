@@ -48,7 +48,7 @@ export async function installRelease({ root, dir, platform, target, port, public
   const tcp = `tcp:${port}`
   let uninstall, removeForward
   try {
-    await Promise.all(['package.json', 'index.js', 'metro.config.cjs'].map((file) =>
+    await Promise.all(['package.json', 'index.js', 'auth-storage.mjs', 'metro.config.cjs'].map((file) =>
       copyFile(path.join(source, file), path.join(project, file)),
     ))
     const config = JSON.parse(await readFile(path.join(source, 'app.json'), 'utf8'))

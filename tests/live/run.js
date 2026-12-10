@@ -19,6 +19,7 @@ import { startReminderEdge } from './reminder-edge.js'
 import { reminderScenarios } from './reminder-scenarios.js'
 import { runMobileAccess } from './mobile/access.js'
 import { mobileTarget } from './mobile/native.js'
+import { checkMobileSessionStorage } from './mobile/session-storage.js'
 import { ready } from './ready.js'
 import { priorPilot, upgradeScenario, waitForActiveConfig } from './upgrade.js'
 
@@ -468,6 +469,7 @@ async function taskState() {
 }
 
 async function scenarios() {
+  await checkMobileSessionStorage({ origin, publicKey })
   const user = await account()
   const other = await account()
   const colleague = await account()
