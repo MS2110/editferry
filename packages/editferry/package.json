@@ -40,6 +40,7 @@
     "index.d.ts",
     "react.js",
     "react.d.ts",
+    "session-id.js",
     "rollout.js",
     "sync-status.js",
     "task-rpc.js",

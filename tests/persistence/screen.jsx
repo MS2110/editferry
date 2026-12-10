@@ -43,6 +43,7 @@ export function mountScreen(fixture, project = 'screen-fixture') {
     const read = db.readTransaction.bind(db)
     db.readTransaction = (work) => {
       screen.snapshotReads++
+      screen.lastReadAt = performance.now()
       return read(work)
     }
     const write = db.writeTransaction.bind(db)

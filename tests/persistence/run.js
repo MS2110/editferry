@@ -681,6 +681,8 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
           ]),
         )
         await see('Downloaded title')
+        // Let notifications for the preceding download finish before measuring idle reads.
+        await page.waitForFunction(() => performance.now() - fixture.screen.lastReadAt >= 250)
         const reads = await run(() => fixture.screen.snapshotReads)
         // Cover several former poll ticks without crossing the app's access revalidation interval.
         await run(() =>
@@ -726,6 +728,30 @@ test('PowerSync SQLite in a persistent Chromium profile', { timeout: 180000 }, a
           fixture.screen.authChanged()
         })
         await see('Downloaded title')
+        const editor = page.getByLabel('Task title', { exact: true })
+        await editor.fill('Unsaved text for this login')
+        await run(() => {
+          const previous = fixture.auth
+          fixture.auth = {
+            ...previous,
+            user: { ...previous.user, last_sign_in_at: new Date().toISOString() },
+            access_token: previous.access_token + '-refreshed',
+          }
+          fixture.screen.authChanged()
+        })
+        assert.equal(await editor.inputValue(), 'Unsaved text for this login')
+        await run(() => {
+          const user = fixture.auth.user
+          fixture.login(crypto.randomUUID())
+          fixture.auth.user = user
+          fixture.screen.checkAccess = () => new Promise(resolve => { fixture.screen.grantNewLogin = resolve })
+          fixture.screen.authChanged()
+        })
+        await page.waitForFunction(() => Boolean(fixture.screen.grantNewLogin))
+        assert.equal(await editor.count(), 0)
+        await run(() => fixture.screen.grantNewLogin(true))
+        await editor.waitFor()
+        assert.notEqual(await editor.inputValue(), 'Unsaved text for this login')
       } finally {
         await run(() => fixture.screen.unmount())
       }

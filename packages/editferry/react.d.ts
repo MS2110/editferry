@@ -17,6 +17,8 @@ export interface TaskEditorOptions<Client extends Pick<SupabaseClient, 'auth'>> 
   platform: TaskEditorPlatform
   operations: TaskOperations<NoInfer<Client>>
   windowMs: number
+  /** Maximum title length in Unicode code points. Defaults to 200. */
+  maxTitleLength?: number
   rollout?: SyncRollout
 }
 

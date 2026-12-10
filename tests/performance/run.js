@@ -27,9 +27,11 @@ const cleanup = [() => rm(dir, { recursive: true, force: true })]
 async function buildClient(mode, origin) {
   const outDir = path.join(dir, mode)
   const direct = path.join(here, 'direct.js')
-  const alias = {}
-  if (mode === 'direct') Object.assign(alias, { editferry: direct, '@powersync/web': direct })
-  if (uploadProfile) alias.editferry = path.join(here, 'profile-session.js')
+  const alias = []
+  if (mode === 'direct') {
+    alias.push({ find: /^editferry$/, replacement: direct }, { find: '@powersync/web', replacement: direct })
+  }
+  if (uploadProfile) alias.push({ find: /^editferry$/, replacement: path.join(here, 'profile-session.js') })
   await build({
     root: web,
     configFile: path.join(web, 'vite.config.js'),

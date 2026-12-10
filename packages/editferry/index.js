@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
-import base64 from 'base64-js'
+import { sessionId, uuid } from './session-id.js'
 import { Schema, Table, column } from '@powersync/common'
 import { assertEnabled, editingState } from './rollout.js'
 import { checkedRequest, readSyncStatus, recordOutcome } from './sync-status.js'
@@ -32,23 +32,14 @@ export const taskSchema = new Schema({
   renames: new Table({ title: text, base: integer, contract: integer }, { insertOnly: true }),
 })
 
-const uuid = /^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i
-
 const maxAttempts = 5
 const pilotTitleLimit = 200
 const terminal = ['synced', 'conflict', 'rejected', 'incompatible', 'paused']
 
-// Read the session identifier solely to narrow a local lease. The server verifies credentials.
 function loginId(session) {
-  try {
-    const payload = session.access_token.split('.')[1]
-    const bytes = base64.toByteArray(payload.padEnd(Math.ceil(payload.length / 4) * 4, '='))
-    const { session_id } = JSON.parse(new TextDecoder().decode(bytes))
-    if (uuid.test(session_id)) return session_id
-  } catch {
-    // An unrecognized token cannot unlock the cache.
-  }
-  throw new EditError('Reconnect with a valid Supabase session.')
+  const id = sessionId(session)
+  if (!id) throw new EditError('Reconnect with a valid Supabase session.')
+  return id
 }
 
 class EditError extends Error {}

@@ -1,19 +1,18 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { databaseName, TaskSession } from './index.js'
+import { databaseName, TaskSession } from 'editferry'
+import { sessionId } from './session-id.js'
 
 const checkingRow = { access: 'checking' }
 const checkAccessEveryMs = 10_000
 const idle = { row: checkingRow, connection: null, editor: null, refresh: async () => {} }
 
 function sameLogin(left, right) {
-  return (
-    left && right &&
-    left.user.id === right.user.id &&
-    left.user.last_sign_in_at === right.user.last_sign_in_at
-  )
+  if (!left || !right || left.user.id !== right.user.id) return false
+  const id = sessionId(left)
+  return id !== null && id === sessionId(right)
 }
 
-export function useTaskEditor({ client, selectTask, endpoint, open, platform, operations, windowMs, rollout }) {
+export function useTaskEditor({ client, selectTask, endpoint, open, platform, operations, windowMs, rollout, maxTitleLength }) {
   const [auth, setAuth] = useState(null)
   const [view, setView] = useState(null)
   const authSource = useRef(null)
@@ -52,19 +51,19 @@ export function useTaskEditor({ client, selectTask, endpoint, open, platform, op
     }
   }, [client])
 
-  const { session, login } = auth?.client === client ? auth : {}
+  const { session, login } = auth && auth.client === client ? auth : {}
   const { project, workspace, task } = (session && selectTask(session)) || {}
   const actor = session?.user.id
   const selection = useMemo(
     () => login && project && workspace && task && endpoint
-      ? { scope: { project, actor, workspace, task }, client, endpoint, open, platform, operations, rollout, windowMs, login }
+      ? { scope: { project, actor, workspace, task }, client, endpoint, open, platform, operations, rollout, windowMs, login, maxTitleLength }
       : null,
-    [project, actor, workspace, task, client, endpoint, open, platform, operations, rollout, windowMs, login],
+    [project, actor, workspace, task, client, endpoint, open, platform, operations, rollout, windowMs, login, maxTitleLength],
   )
 
   useLayoutEffect(() => {
     if (!selection) return
-    const { scope, client, endpoint, open, platform, operations, rollout, windowMs, login } = selection
+    const { scope, client, endpoint, open, platform, operations, rollout, windowMs, login, maxTitleLength } = selection
     let current = true
     let foreground = platform.isForeground()
     let foregroundVersion = 0
@@ -193,7 +192,7 @@ export function useTaskEditor({ client, selectTask, endpoint, open, platform, op
       })
       foreground = platform.isForeground()
       db = open(databaseName(scope))
-      handle = new TaskSession({ db, client, scope, endpoint, operations, rollout, windowMs, isCurrent })
+      handle = new TaskSession({ db, client, scope, endpoint, operations, rollout, windowMs, isCurrent, maxTitleLength })
       stopChanges = handle.onSnapshotChange(update)
       void check(true)
       stopReconnect = platform.subscribeReconnect(() => void check(true))
