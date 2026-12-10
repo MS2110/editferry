@@ -2,6 +2,8 @@
 
 ## Local measurements
 
+The figures below record the original comparison at `90a5805`. A later change reduced the wait before an upload starts. In a separate test of the two upload settings, the median wait from Save to editable **Synced** fell from 966 ms to 665 ms. [Upload results and reproduction](upload-performance.md)
+
 On 10 December 2026, the pilot showed **Saved on this device** a median **48 ms** after the user clicked Save. Opening the task for the first time took **0.96 seconds** with Editferry and **0.44 seconds** with the direct Supabase app. After an online edit, the title showed **Synced** and was ready to edit again after **0.98 seconds** with Editferry and **0.12 seconds** with the direct app.
 
 All six offline Editferry saves survived a browser restart and synced once on reconnect. The table shows the median (p50) and the time within which 95% of the samples finished (p95). Each API request had a fixed 100 ms delay.

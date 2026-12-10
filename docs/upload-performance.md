@@ -1,6 +1,8 @@
 # Task-title upload scheduling in local Chromium
 
-Reducing PowerSync’s upload throttle from 1,000 ms to 250 ms cut median Save → editable **Synced** by **301 ms (31%)** on 10 December 2026. Each arm ran 24 online saves. For the six first saves after reopening, p50 fell from 1,416 ms to 666 ms. For the 18 immediate follow-up saves, it fell from **965 ms to 582 ms**. Overall p95 was about 1.68 s in both arms. An earlier six-pair run measured 966 ms → 732 ms at p50.
+The task-title pilot now checks for the next queued edit sooner. In local Chromium tests on 10 December 2026, the median wait between clicking Save and seeing an editable title marked **Synced** fell from **966 ms to 665 ms**. The slowest 5% still took about **1.68 seconds**. The test ran 24 online saves with each setting.
+
+The change sets PowerSync’s upload throttle to 250 ms. Its default is 1,000 ms. For the six first saves after reopening the screen, the median wait fell from 1,416 ms to 666 ms. For the 18 immediate follow-up saves, it fell from 965 ms to 582 ms. An earlier six-pair run also found a shorter median, from 966 ms to 732 ms.
 
 | Interval in ms | Engine default, p50 / p95 | 250 ms, p50 / p95 |
 | --- | ---: | ---: |
@@ -25,10 +27,10 @@ A task allows one outstanding rename. The pinned `@powersync/common` 2.5.1 expos
 
 ## Reproduce
 
-Use the local binaries and dependencies from the [original benchmark](performance.md#reproduce).
+From a full clone of the pilot branch, run the following command with Node 24. It installs the test tools and runs both settings from the same commit. [Local requirements](performance.md#reproduce)
 
 ```sh
-node tests/performance/run.js --upload-profile > /tmp/editferry-upload-profile.json
+npm run --silent benchmark:web -- --upload-profile > /tmp/editferry-upload-profile.json
 ```
 
 Six alternating pairs on Node 24.24.0 and headless Chromium 159.0.8154.6 share one loopback backend and a 100 ms delay per outgoing API request. Both builds instrument the real pilot. The control omits the throttle option. The benchmark timestamps the normal save, upload, completed RPCs, first snapshot with the downloaded revision and editable frame. The projection interval includes the checkpoint and subscription delivery. The gateway counts HTTP requests and the profiler counts engine queue scans. Each trial also saves offline, restarts offline and reconnects. All 12 offline saves and 48 online saves produced one receipt and revision increase each.

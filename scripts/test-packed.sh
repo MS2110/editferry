@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Test the packed SDK or benchmark both clients. The selected revision defaults to the current commit.
+# Test the packed SDK or run a local benchmark. The selected revision defaults to the current commit.
 set -euo pipefail
 
 benchmark=
+benchmark_args=()
 if [[ ${1:-} == --benchmark ]]; then
   benchmark=run
   shift
   if [[ ${1:-} == --startup ]]; then
     benchmark=startup
     shift
+  elif [[ ${1:-} == --upload-profile ]]; then
+    benchmark_args=(--upload-profile)
+    shift
   fi
 fi
 if (( $# > 1 )); then
-  echo 'Usage: test-packed.sh [--benchmark [--startup]] [commit-or-tag]' >&2
+  echo 'Usage: test-packed.sh [--benchmark [--startup | --upload-profile]] [commit-or-tag]' >&2
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)
@@ -42,7 +46,7 @@ if [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
 fi
 
 if [[ -n "$benchmark" ]]; then
-  node "tests/performance/$benchmark.js"
+  node "tests/performance/$benchmark.js" ${benchmark_args[@]+"${benchmark_args[@]}"}
   exit
 fi
 
