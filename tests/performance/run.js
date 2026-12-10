@@ -160,7 +160,7 @@ async function startGateway({ restPort, syncPort, session }) {
 
 async function trial(mode, pair, { session, sql }, gateway, executablePath) {
   gateway.use(mode)
-  await sql.query('UPDATE editferry_tasks SET title=$1,title_version=1', [firstTitle])
+  await sql.query('UPDATE editferry_tasks SET title=$1', [firstTitle])
   const state = async () =>
     (
       await sql.query(`SELECT title, title_version,
@@ -263,7 +263,7 @@ async function trial(mode, pair, { session, sql }, gateway, executablePath) {
         Object.assign(sample, stages)
       }
       samples.push(sample)
-      assert.deepEqual(await state(), { title, title_version: edit + 1, receipts: before.receipts + edit })
+      assert.deepEqual(await state(), { title, title_version: before.title_version + edit, receipts: before.receipts + edit })
     }
 
     let traffic

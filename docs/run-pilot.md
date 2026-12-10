@@ -26,6 +26,8 @@ on conflict (user_id, workspace_id, task_id) do nothing;
 create publication powersync for table public.editferry_tasks, public.editferry_task_grants;
 ```
 
+When upgrading an existing pilot, apply the migrations before activating the updated PowerSync rules. The migration fills in a bucket key for each existing task. The rules look up the current key through the reader's grant, so a fresh download contains the current title revision without earlier titles. Keep the key and grant fields in the replication source and project only `id`, `title` and `title_version` to clients.
+
 ## Open the clients
 
 | Client | Build and run |
@@ -199,7 +201,7 @@ The package exports `verifyRenameContract` from `editferry/testing` for Node tes
 
 The same test module exports two more checks for your own app:
 
-- `verifyDownloadScope` compares every row and field actually sent to a device with the list you allow. Supply an assigned user, an unassigned user, and a request for the wrong workspace. Read the downloaded payload before your UI hides fields.
+- `verifyDownloadScope` compares every row and field actually sent to a device with the list you allow. Supply an assigned user, an unassigned user, and a request for the wrong workspace. Rename the task, revoke access, and restore access. At each step, check every `PUT` in a fresh stream through its first complete checkpoint. The final SQLite row can conceal an earlier title delivered in the same stream.
 - `verifyOfflineRename` drives your app through an offline save, full restart, and a reconnect with a lost reply. Supply callbacks that operate your real screens, read the disposable server row and count accepted edits. The check confirms the server stayed unchanged while offline and the other device saw exactly one rename on reconnect. Use `beforeReconnect` to check your own expiry and workspace rules.
 
 [Typed fixture interfaces](../packages/editferry/testing.d.ts) · [Complete two-device example](../tests/live/run.js)

@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import EmbeddedPostgres from 'embedded-postgres'
 import { chromium } from 'playwright-core'
@@ -269,7 +270,11 @@ async function setup() {
   const web = path.join(root, 'examples/web')
   const build = child(
     process.execPath,
-    [path.join(root, 'node_modules/vite/bin/vite.js'), 'build', '--outDir', path.join(dir, 'web')],
+    [
+      path.join(root, 'node_modules/vite/bin/vite.js'), 'build',
+      '--config', path.join(root, 'tests/live/web-config.js'),
+      '--outDir', path.join(dir, 'web'),
+    ],
     {
       VITE_SUPABASE_URL: origin,
       VITE_SUPABASE_PUBLISHABLE_KEY: publicKey,
@@ -368,6 +373,28 @@ async function downloadedRows(who, workspace) {
   }
 }
 
+function titleRows(title, version) {
+  return [{ id: pilot.task, table: 'editferry_tasks', fields: { id: pilot.task, title, title_version: version } }]
+}
+
+async function expectTitleDownload(who, title, version) {
+  assert.deepEqual(await downloadedRows(who, pilot.workspace), titleRows(title, version))
+}
+
+async function expectLocalTitle(page, title, version) {
+  await see(page, title)
+  await see(page, 'Synced')
+  const expected = { id: pilot.task, title, title_version: version }
+  // The screen can show the acknowledged edit before PowerSync applies its PUT.
+  const deadline = performance.now() + 25000
+  let rows = await page.evaluate(() => window.readTaskRows())
+  while (rows[0]?.title_version !== version && performance.now() < deadline) {
+    await delay(100)
+    rows = await page.evaluate(() => window.readTaskRows())
+  }
+  assert.deepEqual(rows, [expected])
+}
+
 async function seedTask(user) {
   await sql.query(
     'INSERT INTO public.editferry_tasks(id,workspace_id,title,private_notes) VALUES($1,$2,$3,$4)',
@@ -403,11 +430,7 @@ async function scenarios() {
     allowed: { viewer: user, workspace: pilot.workspace },
     wrongWorkspace: { viewer: user, workspace: randomUUID() },
     unassigned: { viewer: other, workspace: pilot.workspace },
-    expectedRows: [{
-      id: pilot.task,
-      table: 'editferry_tasks',
-      fields: { id: pilot.task, title: 'First title', title_version: 1 },
-    }],
+    expectedRows: titleRows('First title', 1),
   })
   console.log('PASS field projection, workspace and account filtering in the actual download')
 
@@ -488,15 +511,16 @@ async function scenarios() {
   )
   await desktop.page.getByRole('button', { name: 'Sign out' }).click()
   await login(desktop.page, colleague)
-  await see(desktop.page, 'Saved offline')
+  await expectLocalTitle(desktop.page, 'Saved offline', 2)
+  await expectTitleDownload(colleague, 'Saved offline', 2)
   await rename(desktop.page, 'Desktop edit')
-  await see(desktop.page, 'Desktop edit')
-  await see(desktop.page, 'Synced')
+  await expectLocalTitle(desktop.page, 'Desktop edit', 3)
+  await expectTitleDownload(user, 'Desktop edit', 3)
   await phone.context.setOffline(false)
   await see(phone.page, 'Needs attention')
   await see(phone.page, 'Current server title · Desktop edit')
   await phone.page.getByRole('button', { name: 'Use server title' }).click()
-  await see(phone.page, 'Desktop edit')
+  await expectLocalTitle(phone.page, 'Desktop edit', 3)
   console.log('PASS concurrent title conflict and resolution')
 
   await phone.context.setOffline(true)
@@ -533,17 +557,21 @@ async function scenarios() {
   await phone.context.setOffline(false)
   await see(phone.page, 'Access removed. Local task data and any pending edit are discarded.')
   assert.equal(await phone.page.getByText('Revoked edit', { exact: true }).count(), 0)
+  assert.deepEqual(await phone.page.evaluate(() => window.readTaskRows()), [])
   assert.equal((await sql.query('select title from public.editferry_tasks')).rows[0].title, 'Desktop edit')
+  await rename(desktop.page, 'Title after revocation')
+  await expectLocalTitle(desktop.page, 'Title after revocation', 4)
+  // The other reader's SQLite row confirms replication advanced past the grant removal.
+  assert.deepEqual(await downloadedRows(user, pilot.workspace), [])
   const uploadsBeforeRegrant = uploads.length
   await sql.query(
     'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
     [pilot.task, pilot.workspace, user.id],
   )
-  await see(phone.page, 'Desktop edit')
-  await see(phone.page, 'Synced')
+  await expectLocalTitle(phone.page, 'Title after revocation', 4)
+  await expectTitleDownload(user, 'Title after revocation', 4)
   assert.equal(uploads.length, uploadsBeforeRegrant)
-  assert.equal((await sql.query('select title_version from public.editferry_tasks')).rows[0].title_version, 3)
-  console.log('PASS revocation and clean regrant without replaying the discarded edit')
+  console.log('PASS complete downloads and SQLite for new, renamed, revoked and restored readers')
 
   const sessionClient = (who) => createClient(origin, publicKey, { accessToken: async () => who.token })
   const client = sessionClient(user)
@@ -564,7 +592,7 @@ async function scenarios() {
     },
   })
   console.log('PASS packaged adapter contract, including concurrent duplicate deliveries')
-  await reminderScenarios({ reminderEdge, origin, sql, client, unassigned: sessionClient(other), ...pilot, user, phone, desktop, see, rename, downloadedRows })
+  await reminderScenarios({ reminderEdge, origin, sql, client, unassigned: sessionClient(other), ...pilot, user, phone, desktop, see, rename, expectTitleDownload })
 }
 
 async function mobileScenarios(target) {

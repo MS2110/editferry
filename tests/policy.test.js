@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { operations } from '../examples/shared/workflow.js'
 import { PGlite } from '@electric-sql/pglite'
@@ -13,17 +13,17 @@ test('pilot SQL enforces the title projection, scope, revision and retry contrac
     stranger = randomUUID(),
     workspace = randomUUID(),
     task = randomUUID()
-  await db.exec(`create role anon; create role authenticated; create schema auth;
+  await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
     create table auth.users(id uuid primary key);
     create function auth.uid() returns uuid language sql stable as $$
       select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth to authenticated;`)
-  await db.exec(
-    await readFile(
-      new URL('../supabase/migrations/20261210095940_task_title_pilot.sql', import.meta.url),
-      'utf8',
-    ),
-  )
+  const migrations = new URL('../supabase/migrations/', import.meta.url)
+  const titleDownloadMigration = '20261210141607_current_task_title_download.sql'
+  for (const file of (await readdir(migrations)).sort()) {
+    if (file === titleDownloadMigration) break
+    await db.exec(await readFile(new URL(file, migrations), 'utf8'))
+  }
   await db.query('insert into auth.users values ($1),($2)', [actor, stranger])
   await db.query(
     'insert into public.editferry_tasks (id,workspace_id,title,private_notes) values($1,$2,$3,$4)',
@@ -33,6 +33,7 @@ test('pilot SQL enforces the title projection, scope, revision and retry contrac
     'insert into public.editferry_task_grants(workspace_id,task_id,user_id,read_title,rename_title) values($1,$2,$3,true,true)',
     [workspace, task, actor],
   )
+  const titleSyncKey = async () => (await db.query('select title_sync_key from public.editferry_tasks')).rows[0].title_sync_key
   async function login(id) {
     await db.exec('set role authenticated')
     await db.query("select set_config('request.jwt.claim.sub',$1,false)", [id])
@@ -54,29 +55,46 @@ test('pilot SQL enforces the title projection, scope, revision and retry contrac
     ).rows[0].result
   }
   await login(actor)
+  const previousOperation = randomUUID()
+  const previousResult = { status: 'synced', version: 2 }
+  assert.deepEqual(await rename(actor, previousOperation, 1, 'Title before upgrade'), previousResult)
+  await db.exec('reset role')
+  await db.exec(await readFile(new URL(titleDownloadMigration, migrations), 'utf8'))
+  const initialKey = await titleSyncKey()
+  assert.ok(initialKey, 'Existing task needs a sync key after the migration')
+  assert.deepEqual((await db.query('select title, title_version, private_notes from public.editferry_tasks')).rows, [
+    { title: 'Title before upgrade', title_version: 2, private_notes: 'Restricted' },
+  ])
+  await login(actor)
   assert.equal(await access(actor, workspace), true)
+  assert.deepEqual(await rename(actor, previousOperation, 1, 'Title before upgrade'), previousResult)
   assert.equal(await access(actor, randomUUID()), false)
   await assert.rejects(db.query('select private_notes from public.editferry_tasks'), /permission denied/)
+  await assert.rejects(db.query('select title_sync_key from public.editferry_tasks'), /permission denied/)
   await assert.rejects(db.query("update public.editferry_tasks set title='outside RPC'"), /permission denied/)
   const key = randomUUID()
-  assert.deepEqual(await rename(actor, key, 1, 'New title'), { status: 'synced', version: 2 })
-  assert.deepEqual(await rename(actor, key, 1, 'New title'), { status: 'synced', version: 2 })
-  assert.equal((await rename(actor, key, 1, 'Changed payload')).status, 'rejected')
-  assert.equal((await rename(actor, randomUUID(), 1, 'Concurrent')).status, 'conflict')
-  assert.equal((await rename(actor, randomUUID(), 2, '  ')).status, 'rejected')
-  assert.equal((await rename(actor, randomUUID(), 2, '🚲'.repeat(201))).status, 'rejected')
+  assert.deepEqual(await rename(actor, key, 2, 'New title'), { status: 'synced', version: 3 })
+  assert.deepEqual(await rename(actor, key, 2, 'New title'), { status: 'synced', version: 3 })
+  assert.equal((await rename(actor, key, 2, 'Changed payload')).status, 'rejected')
+  assert.equal((await rename(actor, randomUUID(), 2, 'Concurrent')).status, 'conflict')
+  assert.equal((await rename(actor, randomUUID(), 3, '  ')).status, 'rejected')
+  assert.equal((await rename(actor, randomUUID(), 3, '🚲'.repeat(201))).status, 'rejected')
   await login(stranger)
   assert.equal(await access(stranger, workspace), false)
   assert.equal(await access(actor, workspace), false)
-  assert.equal((await rename(actor, key, 1, 'New title')).status, 'denied')
+  assert.equal((await rename(actor, key, 2, 'New title')).status, 'denied')
   assert.equal((await db.query('select id,title from public.editferry_tasks')).rows.length, 0)
   await db.exec('reset role; update public.editferry_task_grants set read_title=false;')
   await login(actor)
   assert.equal(await access(actor, workspace), false)
-  assert.equal((await rename(actor, key, 1, 'New title')).status, 'denied')
+  assert.equal((await rename(actor, key, 2, 'New title')).status, 'denied')
   await db.exec('reset role')
+  const renamedKey = await titleSyncKey()
+  assert.notEqual(renamedKey, initialKey)
+  await db.exec("update public.editferry_tasks set private_notes = 'Other server data'")
+  assert.equal(await titleSyncKey(), renamedKey)
   assert.deepEqual((await db.query('select title,title_version from public.editferry_tasks')).rows, [
-    { title: 'New title', title_version: 2 },
+    { title: 'New title', title_version: 3 },
   ])
   await db.exec('set role anon')
   await assert.rejects(access(actor, workspace), /permission denied/)

@@ -5,9 +5,14 @@ streams:
     auto_subscribe: true
     query: |
       SELECT id, title, title_version FROM editferry_tasks
-      WHERE workspace_id = connection.parameter('workspace')
-        AND id = connection.parameter('task')
-        AND id IN (
-          SELECT task_id FROM editferry_task_grants
-          WHERE user_id = auth.user_id() AND read_title = true
+      WHERE title_sync_key IN (
+        SELECT current_title.title_sync_key
+        FROM editferry_tasks AS current_title
+        JOIN editferry_task_grants AS grant_row
+          ON grant_row.task_id = current_title.id
+          AND grant_row.workspace_id = current_title.workspace_id
+        WHERE current_title.workspace_id = connection.parameter('workspace')
+          AND current_title.id = connection.parameter('task')
+          AND grant_row.user_id = auth.user_id()
+          AND grant_row.read_title = true
         )

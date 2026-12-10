@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { once } from 'node:events'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -74,7 +74,7 @@ export async function backend(dir, cleanup) {
   await sql.connect()
   cleanup.push(() => sql.end())
   await sql.query(`
-    CREATE ROLE anon; CREATE ROLE authenticated;
+    CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
     CREATE ROLE authenticator LOGIN PASSWORD '${password}';
     GRANT authenticated, anon TO authenticator;
     CREATE ROLE replication_reader LOGIN REPLICATION BYPASSRLS PASSWORD '${password}';
@@ -85,9 +85,9 @@ export async function backend(dir, cleanup) {
     GRANT USAGE ON SCHEMA auth TO authenticated;
   `)
   await sql.query('CREATE DATABASE buckets OWNER bucket_writer')
-  await sql.query(
-    await readFile(path.join(root, 'supabase/migrations/20261210095940_task_title_pilot.sql'), 'utf8'),
-  )
+  const migrations = path.join(root, 'supabase/migrations')
+  for (const file of (await readdir(migrations)).sort())
+    await sql.query(await readFile(path.join(migrations, file), 'utf8'))
   await sql.query(`CREATE PUBLICATION powersync FOR TABLE editferry_tasks, editferry_task_grants;
     GRANT SELECT ON editferry_tasks, editferry_task_grants TO replication_reader`)
   await sql.query('INSERT INTO auth.users VALUES ($1)', [session.user.id])

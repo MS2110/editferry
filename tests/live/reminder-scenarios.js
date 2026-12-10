@@ -23,7 +23,7 @@ class FakeProvider {
   }
 }
 
-export async function reminderScenarios({ reminderEdge, origin, sql, client, unassigned, workspace, task, user, phone, desktop, see, rename, downloadedRows }) {
+export async function reminderScenarios({ reminderEdge, origin, sql, client, unassigned, workspace, task, user, phone, desktop, see, rename, expectTitleDownload }) {
   const account = 'prototype-account'
   const otherAccount = 'different-workspace'
   const otherWorkspace = randomUUID()
@@ -73,6 +73,8 @@ export async function reminderScenarios({ reminderEdge, origin, sql, client, una
   await see(phone.page, 'Current server title · Reminder title')
   await phone.page.getByRole('button', { name: 'Use server title' }).click()
   await see(phone.page, 'Reminder title')
+  await expectTitleDownload(user, 'Reminder title', before.title_version + 1)
+  console.log('PASS complete download after a scheduled title change')
 
   await phone.context.setOffline(true)
   await rename(phone.page, 'Rename after unrelated write')
@@ -202,9 +204,7 @@ export async function reminderScenarios({ reminderEdge, origin, sql, client, una
   for (const row of recovered) assert.deepEqual(Object.keys(row).sort(), ['accepted_at', 'kind', 'status'])
   assert.deepEqual(await readStatus(unassigned), [])
   assert.deepEqual(await readStatus(client, otherWorkspace), [])
-  assert.deepEqual((await downloadedRows(user, workspace)).at(-1).fields, {
-    id: task, title: 'Rename after unrelated write', title_version: before.title_version + 2,
-  })
+  await expectTitleDownload(user, 'Rename after unrelated write', before.title_version + 2)
   await sql.query('update public.editferry_task_grants set read_title = false where user_id = $1', [user.id])
   assert.deepEqual(await readStatus(client), [])
   assert.equal((await complete(pending.operation)).status, 'denied')
