@@ -27,10 +27,11 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const [, , mode, platform, device] = process.argv
 const mobile = mode === '--mobile'
 const mobileBrowser = mode === '--mobile-browser' && process.argv.length === 3
-const mobileRenewal = mode === '--mobile-renewal' && process.argv.length === 3
+const fullOutage = mode === '--mobile-outage'
+const mobileRenewal = (mode === '--mobile-renewal' || fullOutage) && process.argv.length === 3
 const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root) : null
 if (mode && !upgrade && !mobileBrowser && !mobileRenewal && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
-  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile-renewal | --mobile android|ios <device or simulator ID>]')
+  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile-renewal | --mobile-outage | --mobile android|ios <device or simulator ID>]')
 }
 if ((mobile || mobileBrowser || mobileRenewal) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
   throw new Error('The mobile pilot scenarios use the RPC transport. Run desktop and Edge checks separately.')
@@ -351,7 +352,7 @@ async function account() {
   return { email, pass, id: data.user.id, token: data.session.access_token }
 }
 
-async function browser(profile, offline = false) {
+async function browser(profile, offline = false, beforeLoad) {
   if (desktopExecutable && profile === 'device-a') {
     const { desktopClient } = await import('./desktop.js')
     const device = await desktopClient(desktopExecutable, path.join(dir, profile), offline)
@@ -367,6 +368,7 @@ async function browser(profile, offline = false) {
   browsers.add(context)
   const page = await context.newPage()
   page.setDefaultTimeout(25000)
+  await beforeLoad?.(context, page)
   await page.goto(origin)
   return { context, page }
 }
@@ -759,7 +761,13 @@ try {
     const { runMobileRenewal } = await import('./mobile/renewal.js')
     await runMobileRenewal({
       account, seedTask, grantTask, browser, see, rename, taskState, expectLocalTitle,
-      sql, pilot, jwtLifetime, renamePath,
+      sql, pilot, jwtLifetime, renamePath, login, fullOutage,
+      async revokeLogin(token) {
+        const response = await fetch(origin + '/auth/v1/logout?scope=local', {
+          method: 'POST', headers: { apikey: publicKey, authorization: 'Bearer ' + token },
+        })
+        assert.ok(response.ok, 'Local Auth should revoke the selected login.')
+      },
       loseFirstReply() { dropAck = true },
       assertRetried() {
         assert.ok(dropped, 'The first successful upload response should be lost.')

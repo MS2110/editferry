@@ -20,12 +20,12 @@ if [[ ${1:-} == --benchmark ]]; then
     benchmark+=(--desktop)
     shift
   fi
-elif [[ ${1:-} == --upgrade || ${1:-} == --mobile-browser || ${1:-} == --mobile-renewal ]]; then
+elif [[ ${1:-} == --upgrade || ${1:-} == --mobile-browser || ${1:-} == --mobile-renewal || ${1:-} == --mobile-outage ]]; then
   live+=("$1")
   shift
 fi
 if (( $# > 1 )); then
-  echo 'Usage: test-packed.sh [--upgrade | --mobile-browser | --mobile-renewal | --benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
+  echo 'Usage: test-packed.sh [--upgrade | --mobile-browser | --mobile-renewal | --mobile-outage | --benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)

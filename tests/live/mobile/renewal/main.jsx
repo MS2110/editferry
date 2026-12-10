@@ -15,11 +15,11 @@ const appState = {
     return { remove: () => listeners.delete(listener) }
   },
 }
-const records = new Map()
+// Disposable browser profile stand-in for the three Expo SecureStore operations.
 const secureStore = {
-  async getItemAsync(key) { return records.get(key) ?? null },
-  async setItemAsync(key, value) { records.set(key, value) },
-  async deleteItemAsync(key) { records.delete(key) },
+  async getItemAsync(key) { return localStorage.getItem(key) },
+  async setItemAsync(key, value) { localStorage.setItem(key, value) },
+  async deleteItemAsync(key) { localStorage.removeItem(key) },
 }
 const url = import.meta.env.VITE_SUPABASE_URL
 const endpoint = import.meta.env.VITE_POWERSYNC_URL
@@ -27,7 +27,7 @@ const client = createMobileClient(url, import.meta.env.VITE_SUPABASE_PUBLISHABLE
 const platform = createNativeTaskPlatform(appState, {
   addEventListener(listener) {
     networkListeners.add(listener)
-    listener({ isConnected: true })
+    listener({ isConnected: localStorage.getItem('fixture-offline') !== 'yes' })
     return () => networkListeners.delete(listener)
   },
 })
@@ -45,15 +45,13 @@ function open(dbFilename) {
 }
 window.readTaskRows = () => db.getAll('SELECT * FROM editferry_tasks')
 window.renewal = {
-  async signIn({ email, pass }) {
-    const { data, error } = await client.auth.signInWithPassword({ email, password: pass })
-    return !!data.session && !error
-  },
   setForeground(active) {
     appState.currentState = active ? 'active' : 'background'
     for (const listener of listeners) listener(appState.currentState)
   },
   setConnected(isConnected) {
+    if (isConnected) localStorage.removeItem('fixture-offline')
+    else localStorage.setItem('fixture-offline', 'yes')
     for (const listener of networkListeners) listener({ isConnected })
   },
   auth: () => ({ signedIn, renewed, current }),
