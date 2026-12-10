@@ -2,6 +2,8 @@
 
 The same task screen also has a [packaged Linux Electron comparison](desktop-performance.md) with an offline restart and reconnect.
 
+The [task scale benchmark](task-scale-performance.md) measures the same browser workflow with one task and with 10,000 other tasks and their grants in the source database.
+
 ## Local measurements
 
 The figures below record the original comparison at `90a5805`. A later change reduced the wait before an upload starts. In a separate test of the two upload settings, the median wait from Save to editable **Synced** fell from 966 ms to 665 ms. [Upload results and reproduction](upload-performance.md)
