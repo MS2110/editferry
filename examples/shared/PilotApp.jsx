@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { TaskSession, databaseName } from 'editferry'
 import { operations, pilot } from './workflow.js'
+import { SyncDetails } from './SyncDetails.jsx'
 
 const styles = StyleSheet.create({
   page: { backgroundColor: '#eff4ee', minHeight: '100%', padding: 24, paddingTop: 64 },
@@ -88,6 +89,7 @@ function Login({ client }) {
 function Editor({ handle, row, update }) {
   const [edit, setEdit] = useState(null)
   const [message, setMessage] = useState('')
+  const editingAllowed = !row.editing || row.editing === 'enabled'
   const pending = row.status === 'pending'
   const attention = ['rejected', 'conflict', 'paused', 'incompatible'].includes(row.status)
   const submit = async () => {
@@ -120,7 +122,7 @@ function Editor({ handle, row, update }) {
               }[row.status]
             }
           </Text>
-          {row.status === 'paused' && (
+          {row.status === 'paused' && editingAllowed && (
             <Button
               onPress={async () => {
                 try {
@@ -152,7 +154,7 @@ function Editor({ handle, row, update }) {
           </Button>
         </>
       )}
-      {!pending && row.status !== 'paused' && !row.waitingForServer && (
+      {!pending && row.status !== 'paused' && !row.waitingForServer && editingAllowed && (
         <>
           <TextInput
             accessibilityLabel="Task title"
@@ -170,7 +172,7 @@ function Editor({ handle, row, update }) {
   )
 }
 
-function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closing, taskOperations }) {
+function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closing, taskOperations, rollout }) {
   const [row, setRow] = useState({ access: 'checking' })
   const [connection, setConnection] = useState('')
   const controls = useRef(null)
@@ -224,10 +226,11 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
           scope,
           endpoint,
           operations: taskOperations,
+          rollout,
           windowMs: pilot.windowMs,
           isCurrent,
         })
-        controls.current = { handle, update }
+        controls.current = { handle, update, check }
         void check(true)
         appState = AppState.addEventListener('change', (state) => {
           foreground = state === 'active'
@@ -262,6 +265,7 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
     activeActor,
     closing,
     taskOperations,
+    rollout,
   ])
   return (
     <>
@@ -288,12 +292,27 @@ function TaskScreen({ client, scope, endpoint, open, listen, activeActor, closin
           existed on this device may be lost.
         </Text>
       )}
+      {row.access !== 'denied' && row.editing === 'paused' && (
+        <Text style={styles.notice}>
+          Editing and uploads are paused. Any pending edit stays on this device.
+        </Text>
+      )}
+      {row.access === 'open' && row.editing === 'check-required' && (
+        <Text>Reconnect to check access before editing resumes.</Text>
+      )}
       {!!connection && <Text style={styles.notice}>{connection}</Text>}
+      {row.access === 'open' && controls.current && <SyncDetails handle={controls.current.handle} />}
+      {(connection ||
+        row.editing === 'paused' ||
+        row.editing === 'check-required' ||
+        row.access === 'locked') && (
+        <Button onPress={() => void controls.current?.check()}>Check again</Button>
+      )}
     </>
   )
 }
 
-export function PilotApp({ url, client, endpoint, open, listen, taskOperations = operations }) {
+export function PilotApp({ url, client, endpoint, open, listen, taskOperations = operations, rollout }) {
   const [session, setSession] = useState(undefined)
   const [scope, setScope] = useState({ workspace: pilot.workspace, task: pilot.task })
   const [choosing, choose] = useState(false)
@@ -368,7 +387,7 @@ export function PilotApp({ url, client, endpoint, open, listen, taskOperations =
               <TaskScreen
                 key={databaseName(selected)}
                 scope={selected}
-                {...{ client, endpoint, open, listen, activeActor, closing, taskOperations }}
+                {...{ client, endpoint, open, listen, activeActor, closing, taskOperations, rollout }}
               />
             )}
             {!choosing && <Button onPress={() => choose(true)}>Change workspace or task</Button>}

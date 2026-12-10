@@ -1,0 +1,399 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { databaseName, SyncRollout, TaskSession, taskSchema } from 'editferry'
+
+function token() {
+  return 'fixture.' + Buffer.from(JSON.stringify({ session_id: randomUUID() })).toString('base64url') + '.fixture'
+}
+
+// SQLite owns the file and transactions. Stand in for PowerSync's delivery and server replies.
+function device(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'editferry-control-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const scope = {
+    project: 'private-project.example',
+    actor: randomUUID(),
+    workspace: randomUUID(),
+    task: randomUUID(),
+  }
+  const session = {
+    user: { id: scope.actor, last_sign_in_at: new Date().toISOString() },
+    access_token: token(),
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+  }
+  const client = { auth: { getSession: async () => ({ data: { session } }) } }
+  const receipts = new Map()
+  const host = {
+    scope,
+    session,
+    receipts,
+    policy: { enabled: true, revision: 1 },
+    online: true,
+    allowed: true,
+    readPolicy: async () => {
+      if (!host.online) throw new Error(scope.project)
+      return host.policy
+    },
+    access: async () => {
+      if (!host.online) throw new Error(scope.actor)
+      return host.allowed
+    },
+    rename: async (_client, _scope, id) => {
+      if (!receipts.has(id)) receipts.set(id, { status: 'synced', version: 2 })
+      return receipts.get(id)
+    },
+    open(rollout) {
+      const file = new DatabaseSync(join(dir, 'device.sqlite'))
+      file.function('uuid', () => randomUUID())
+      for (const table of taskSchema.toJSON().tables) {
+        const fields = table.columns.map((c) => c.name + ' ' + c.type)
+        file.exec(
+          'create table if not exists ' + table.name + ' (id text primary key, ' + fields.join(', ') + ')',
+        )
+      }
+      file
+        .prepare('insert or ignore into editferry_tasks values (?, ?, 1)')
+        .run(scope.task, 'Private server title')
+      file.exec('create temp view ps_crud as select rowid as id from renames')
+      const db = {
+        database: { name: databaseName(scope) },
+        execute: async (sql, args = []) => file.prepare(sql).run(...args),
+        getOptional: async (sql, args = []) => file.prepare(sql).get(...args),
+        get: async (sql) => file.prepare(sql).get(),
+        readTransaction: (fn) => fn(db),
+        async writeTransaction(fn) {
+          file.exec('begin')
+          try {
+            const result = await fn(db)
+            file.exec('commit')
+            return result
+          } catch (error) {
+            file.exec('rollback')
+            throw error
+          }
+        },
+        async getNextCrudTransaction() {
+          const edit = file.prepare('select * from renames limit 1').get()
+          if (!edit) return null
+          const opData = { base: edit.base, title: edit.title, contract: edit.contract }
+          return {
+            crud: [
+              {
+                table: 'renames',
+                op: 'PUT',
+                id: edit.id,
+                opData,
+                toJSON: () => ({ type: 'PUT', id: edit.id, data: opData }),
+              },
+            ],
+            complete: () => db.execute('delete from renames where id = ?', [edit.id]),
+          }
+        },
+        async connect(options) {
+          host.deliver = options.upload
+        },
+        disconnectAndClear: async () => file.exec('delete from renames; delete from editferry_tasks'),
+        close: async () => file.close(),
+      }
+      return new TaskSession({
+        db,
+        client,
+        scope,
+        operations: host,
+        rollout,
+        windowMs: 60_000,
+        isCurrent: () => true,
+      })
+    },
+  }
+  return host
+}
+
+test('device learns about a pause on reconnect and keeps its queued edit across restart', async (t) => {
+  const host = device(t)
+  const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+  let task = host.open(rollout)
+  await task.refresh()
+  host.online = false
+  await task.save('Private proposal', 1)
+  const pending = await task.syncStatus()
+  assert.equal(pending.state, 'pending')
+  assert.ok(pending.pendingSince > 0)
+  host.policy = { enabled: false, revision: 2 }
+  await assert.rejects(host.deliver())
+  assert.equal((await task.syncStatus()).failure, 'rollout-check')
+  host.online = true
+  await assert.rejects(host.deliver())
+  assert.equal(host.receipts.size, 0)
+  await task.close()
+
+  const resumed = new SyncRollout({ cached: rollout.policy, readPolicy: host.readPolicy })
+  task = host.open(resumed)
+  t.after(() => task.close())
+  assert.equal((await task.syncStatus()).operationId, pending.operationId)
+  assert.equal((await task.snapshot()).editing, 'paused')
+  await assert.rejects(task.save('Another edit', 1), /paused/)
+  resumed.update((host.policy = { enabled: true, revision: 3 }))
+  assert.equal((await task.snapshot()).editing, 'check-required')
+  await assert.rejects(task.save('Another edit', 1), /verify access/)
+  await task.refresh()
+  await host.deliver()
+  const done = await task.syncStatus()
+  assert.equal(done.operationId, pending.operationId)
+  assert.equal(done.state, 'synced')
+  assert.equal(done.attempts, 1)
+  assert.ok(done.lastSyncedAt >= pending.pendingSince)
+  assert.ok(host.receipts.has(done.operationId))
+})
+
+test('pause during an access request prevents dispatch even if resumed before the reply', async (t) => {
+  const host = device(t)
+  const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+  const task = host.open(rollout)
+  t.after(() => task.close())
+  await task.refresh()
+  await task.save('Private proposal', 1)
+  const entered = Promise.withResolvers()
+  const reply = Promise.withResolvers()
+  host.access = () => {
+    entered.resolve()
+    return reply.promise
+  }
+  const sending = host.deliver()
+  await entered.promise
+  rollout.update({ enabled: false, revision: 2 })
+  rollout.update((host.policy = { enabled: true, revision: 3 }))
+  reply.resolve(true)
+  await assert.rejects(sending)
+  assert.equal(host.receipts.size, 0)
+  assert.equal((await task.syncStatus()).editing, 'check-required')
+})
+
+test('pause during a rename preserves the original operation for receipt replay', async (t) => {
+  const host = device(t)
+  const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+  const task = host.open(rollout)
+  t.after(() => task.close())
+  await task.refresh()
+  await task.save('Private proposal', 1)
+  const entered = Promise.withResolvers()
+  const reply = Promise.withResolvers()
+  const apply = host.rename
+  host.rename = async (...args) => {
+    const result = await apply(...args)
+    entered.resolve()
+    await reply.promise
+    return result
+  }
+  const sending = host.deliver()
+  await entered.promise
+  rollout.update((host.policy = { enabled: false, revision: 2 }))
+  reply.resolve()
+  await assert.rejects(sending)
+  const pending = await task.syncStatus()
+  assert.equal(pending.state, 'pending')
+  assert.equal(pending.attempts, 1)
+  rollout.update((host.policy = { enabled: true, revision: 3 }))
+  await task.refresh()
+  await host.deliver()
+  assert.deepEqual([...host.receipts.keys()], [pending.operationId])
+  assert.equal((await task.syncStatus()).attempts, 2)
+  assert.equal(await task.db.getNextCrudTransaction(), null)
+})
+
+test('revocation on resume purges data before any rename and hides support metadata', async (t) => {
+  const host = device(t)
+  const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+  const task = host.open(rollout)
+  t.after(() => task.close())
+  await task.refresh()
+  await task.save('Private proposal', 1)
+  rollout.update((host.policy = { enabled: false, revision: 2 }))
+  host.allowed = false
+  rollout.update((host.policy = { enabled: true, revision: 3 }))
+  await task.refresh()
+  assert.deepEqual(await task.syncStatus(), { access: 'denied', editing: 'check-required', failure: null })
+  assert.equal(await task.db.getNextCrudTransaction(), null)
+  assert.equal(host.receipts.size, 0)
+})
+
+test('default callers keep their workflow and support status contains only known fields', async (t) => {
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  await task.refresh()
+  assert.equal('editing' in (await task.snapshot()), false)
+  await task.save('Private proposal', 1)
+  host.rename = async () => {
+    throw new Error('Private proposal ' + host.scope.actor)
+  }
+  await assert.rejects(host.deliver(), { message: 'The queued edit could not be uploaded.' })
+  const status = await task.syncStatus()
+  assert.deepEqual(status, {
+    access: 'open',
+    editing: 'enabled',
+    failure: 'upload',
+    state: 'pending',
+    attempts: 1,
+    pendingSince: status.pendingSince,
+    operationId: status.operationId,
+    lastSyncedAt: null,
+  })
+  assert.match(status.operationId, /^[0-9a-f-]{36}$/)
+  assert.ok(Number.isSafeInteger(status.pendingSince))
+  for (const value of [...Object.values(host.scope), 'Private', 'fixture-only', 'restricted'])
+    assert.ok(!JSON.stringify(status).includes(value))
+  host.rename = async () => ({ status: 'conflict', version: 2, restricted: host.scope })
+  await host.deliver()
+  assert.equal((await task.syncStatus()).state, 'conflict')
+  await task.discard()
+  assert.equal((await task.syncStatus()).state, 'idle')
+})
+
+test('older pending rows can be retried and locked scopes hide their support details', async (t) => {
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  await task.refresh()
+  await task.save('Pending before upgrade', 1)
+  await task.db.execute('update draft set queued_at = null, attempts = null')
+  assert.equal((await task.syncStatus()).pendingSince, null)
+  await task.db.execute('update access set until = ?', [Date.now() - 1])
+  assert.deepEqual(await task.syncStatus(), { access: 'locked', editing: 'enabled', failure: null })
+  await task.refresh()
+  host.rename = async () => ({ status: 'rejected' })
+  await host.deliver()
+  const rejected = await task.syncStatus()
+  assert.equal(rejected.state, 'rejected')
+  assert.equal(rejected.attempts, 1)
+})
+
+test('cohorts are independent and an older flag response cannot undo a pause', async () => {
+  const delayed = Promise.withResolvers()
+  const one = new SyncRollout({ readPolicy: () => delayed.promise, cached: { enabled: true, revision: 1 } })
+  const other = new SyncRollout({ readPolicy: async () => ({ enabled: true, revision: 1 }) })
+  const checking = one.refresh()
+  one.update({ enabled: false, revision: 2 })
+  delayed.resolve({ enabled: true, revision: 1 })
+  assert.deepEqual(await checking, { enabled: false, revision: 2 })
+  assert.deepEqual(await other.refresh(), { enabled: true, revision: 1 })
+  assert.throws(() => one.update({ enabled: true, revision: 2 }), /revision/)
+})
+
+test('a pause before the save transaction commits rolls back the draft and queue together', async (t) => {
+  const host = device(t)
+  const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+  const task = host.open(rollout)
+  t.after(() => task.close())
+  await task.refresh()
+  const execute = task.db.execute
+  task.db.execute = async (sql, args) => {
+    const result = await execute(sql, args)
+    if (sql.startsWith('INSERT INTO renames')) rollout.update({ enabled: false, revision: 2 })
+    return result
+  }
+  await assert.rejects(task.save('Private proposal', 1), /paused/)
+  assert.equal((await task.syncStatus()).state, 'idle')
+  assert.equal(await task.db.getNextCrudTransaction(), null)
+})
+
+test('retry renews the attempt budget for the same operation only under a verified rollout', async (t) => {
+  const host = device(t)
+  const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+  const task = host.open(rollout)
+  t.after(() => task.close())
+  await task.refresh()
+  await task.save('Private proposal', 1)
+  const pending = await task.syncStatus()
+  const ids = []
+  host.rename = async (_client, _scope, id) => {
+    ids.push(id)
+    return { status: 'rejected', version: 'malformed' }
+  }
+  for (let count = 1; count <= 5; count++) {
+    await assert.rejects(host.deliver())
+    assert.equal((await task.syncStatus()).attempts, count)
+  }
+  await host.deliver()
+  const stopped = await task.syncStatus()
+  assert.equal(stopped.state, 'paused')
+  assert.equal(stopped.attempts, 5)
+  rollout.update((host.policy = { enabled: false, revision: 2 }))
+  await assert.rejects(task.retry(), /paused/)
+  rollout.update((host.policy = { enabled: true, revision: 3 }))
+  await assert.rejects(task.retry(), /verify access/)
+  assert.equal(await task.db.getNextCrudTransaction(), null)
+  await task.refresh()
+  await task.retry()
+  host.rename = async (_client, _scope, id) => {
+    ids.push(id)
+    return { status: 'synced', version: 2 }
+  }
+  await host.deliver()
+  assert.deepEqual(ids, Array(6).fill(pending.operationId))
+  const done = await task.syncStatus()
+  assert.equal(done.attempts, 6)
+  assert.equal(done.state, 'synced')
+})
+
+test('incompatible edits have a truthful support state and expose no details to a new login', async (t) => {
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  await task.refresh()
+  await task.save('Private proposal', 1)
+  await task.db.execute('update renames set contract = 2')
+  await host.deliver()
+  const status = await task.syncStatus()
+  assert.equal(status.state, 'incompatible')
+  assert.equal(status.attempts, 0)
+  assert.equal(host.receipts.size, 0)
+  host.session.access_token = token()
+  const locked = { access: 'locked', editing: 'enabled', failure: null }
+  assert.deepEqual(await task.syncStatus(), locked)
+  await assert.rejects(task.discard(), /verify access/)
+  await task.refresh()
+  assert.equal((await task.syncStatus()).operationId, status.operationId)
+  host.session.access_token = 'invalid'
+  assert.deepEqual(await task.syncStatus(), locked)
+})
+
+for (const stage of ['access', 'rename']) {
+  test('denial during a rollout pause at ' + stage + ' purges before regrant', async (t) => {
+    const host = device(t)
+    const rollout = new SyncRollout({ readPolicy: host.readPolicy })
+    const task = host.open(rollout)
+    t.after(() => task.close())
+    await task.refresh()
+    await task.save('Accepted proposal', 1)
+    await host.deliver()
+    await task.db.execute('update editferry_tasks set title_version = 2')
+    await task.save('Pending proposal', 2)
+    const entered = Promise.withResolvers()
+    const reply = Promise.withResolvers()
+    const original = host[stage]
+    host[stage] = () => {
+      entered.resolve()
+      return reply.promise
+    }
+    const delivery = host.deliver()
+    await entered.promise
+    rollout.update((host.policy = { enabled: false, revision: 2 }))
+    reply.resolve(stage === 'access' ? false : { status: 'denied' })
+    await assert.rejects(delivery)
+    assert.deepEqual(await task.syncStatus(), { access: 'denied', editing: 'paused', failure: null })
+    host[stage] = original
+    rollout.update((host.policy = { enabled: true, revision: 3 }))
+    await task.refresh()
+    assert.equal(await task.db.getNextCrudTransaction(), null)
+    const clean = await task.syncStatus()
+    assert.equal(clean.state, 'idle')
+    assert.equal(clean.lastSyncedAt, null)
+    assert.equal(clean.operationId, null)
+  })
+}

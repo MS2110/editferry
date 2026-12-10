@@ -23,7 +23,36 @@ export interface TaskOperations<Client> {
   ): Promise<RenameOutcome>
 }
 
-export type TaskSnapshot =
+export interface RolloutPolicy {
+  readonly enabled: boolean
+  readonly revision: number
+}
+
+export class SyncRollout {
+  constructor(options: { readPolicy: () => Promise<RolloutPolicy>; cached?: RolloutPolicy })
+  readonly policy: RolloutPolicy | null
+  update(policy: RolloutPolicy): void
+  refresh(): Promise<RolloutPolicy>
+}
+
+export type EditingState = 'enabled' | 'paused' | 'check-required'
+
+export type SyncStatus = {
+  editing: EditingState
+  failure: 'access-check' | 'rollout-check' | 'upload' | null
+} & (
+  | { access: 'locked' | 'denied' }
+  | {
+      access: 'open'
+      state: 'idle' | 'pending' | 'synced' | 'conflict' | 'rejected' | 'paused' | 'incompatible'
+      operationId: string | null
+      pendingSince: number | null
+      attempts: number
+      lastSyncedAt: number | null
+    }
+)
+
+export type TaskSnapshot = { editing?: EditingState } & (
   | { access: 'locked' }
   | { access: 'denied'; purgePending?: boolean }
   | { access: 'open'; expiresAt: number; status: 'loading' }
@@ -36,6 +65,7 @@ export type TaskSnapshot =
       serverTitle?: string
       waitingForServer?: boolean
     }
+)
 
 export const taskSchema: Schema
 export function databaseName(scope: TaskScope): string
@@ -49,9 +79,11 @@ export class TaskSession<Client extends Pick<SupabaseClient, 'auth'>> {
     operations: TaskOperations<Client>
     windowMs: number
     isCurrent: () => boolean
+    rollout?: SyncRollout
   })
   refresh(): Promise<void>
   snapshot(): Promise<TaskSnapshot>
+  syncStatus(): Promise<SyncStatus>
   save(title: string, seenVersion: number): Promise<void>
   retry(): Promise<void>
   discard(): Promise<void>

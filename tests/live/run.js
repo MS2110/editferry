@@ -389,7 +389,11 @@ async function scenarios() {
     await phone.page.getByLabel('workspace ID').fill(id)
     await phone.page.getByRole('button', { name: 'Open task' }).click()
   }
+  let operationId
   async function checkWorkspaceAndExpiry() {
+    await phone.page.getByRole('button', { name: 'Show sync details' }).click()
+    const trace = await phone.page.getByText(/^Operation ID · [a-f\d-]{36}$/i).innerText()
+    operationId = trace.split(' · ')[1]
     await changeWorkspace(randomUUID())
     await see(phone.page, 'Reconnect to verify this device before opening the task.')
     assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
@@ -443,6 +447,11 @@ async function scenarios() {
     },
   })
   console.log(desktopExecutable ? 'PASS installed Linux desktop process restart offline' : 'PASS offline browser process restart')
+  const receipt = await sql.query(
+    "select operation, result->>'status' as status from editferry_private.rename_receipts where operation = $1 and actor = $2",
+    [operationId, user.id],
+  )
+  assert.deepEqual(receipt.rows, [{ operation: operationId, status: 'synced' }])
   console.log('PASS reconnect, lost acknowledgement and second-device delivery')
 
   await phone.context.setOffline(true)

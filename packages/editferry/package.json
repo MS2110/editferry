@@ -26,6 +26,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "rollout.js",
+    "sync-status.js",
     "LICENSE",
     "testing.js",
     "testing.d.ts"

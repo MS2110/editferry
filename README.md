@@ -18,6 +18,8 @@ The [design proposal](docs/task-pilot.md) describes the 15-minute offline window
 
 To try the alpha from another app, follow the [package integration example](docs/run-pilot.md#use-the-package-from-a-separate-app).
 
+The [rollout and support guide](docs/sync-controls.md) explains how to pause a cohort, recover a queued edit and trace its receipt.
+
 From the repository root, run `npm ci` and `npm test` for the permission and retry checks. The live browser test also drops a successful server response, restarts a browser process offline and checks the title on a second device profile.
 
 ## Design goals
