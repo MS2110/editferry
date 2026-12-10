@@ -4,6 +4,7 @@ set -euo pipefail
 
 benchmark=()
 live=(tests/live/run.js)
+packed_benchmark=false
 if [[ ${1:-} == --benchmark ]]; then
   benchmark=(tests/performance/run.js)
   shift
@@ -19,13 +20,17 @@ if [[ ${1:-} == --benchmark ]]; then
   elif [[ ${1:-} == --desktop ]]; then
     benchmark+=(--desktop)
     shift
+  elif [[ ${1:-} == --responsiveness ]]; then
+    benchmark=(tests/performance/responsiveness.js)
+    packed_benchmark=true
+    shift
   fi
 elif [[ ${1:-} == --shell-update || ${1:-} == --upgrade || ${1:-} == --task-scale || ${1:-} == --mobile-browser || ${1:-} == --mobile-renewal || ${1:-} == --mobile-outage ]]; then
   live+=("$1")
   shift
 fi
 if (( $# > 1 )); then
-  echo 'Usage: test-packed.sh [--shell-update | --upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --benchmark [--startup | --permission | --upload-profile | --desktop]] [commit-or-tag]' >&2
+  echo 'Usage: test-packed.sh [--shell-update | --upgrade | --task-scale | --mobile-browser | --mobile-renewal | --mobile-outage | --benchmark [--startup | --permission | --upload-profile | --desktop | --responsiveness]] [commit-or-tag]' >&2
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)
@@ -56,7 +61,7 @@ elif [[ -z "${EDITFERRY_CHROMIUM:-}" ]]; then
   PLAYWRIGHT_SKIP_BROWSER_GC=1 ./node_modules/.bin/playwright-core install --only-shell chromium >&2
 fi
 
-if [[ -n "${benchmark[0]:-}" ]]; then
+if [[ -n "${benchmark[0]:-}" && "$packed_benchmark" == false ]]; then
   node "${benchmark[@]}"
   exit
 fi
@@ -75,6 +80,10 @@ node --input-type=module -e "
     await import(name)
   }
 "
+if [[ "$packed_benchmark" == true ]]; then
+  node "${benchmark[@]}"
+  exit
+fi
 if [[ ${live[1]:-} == --shell-update || ${live[1]:-} == --task-scale ]]; then
   node "${live[@]}"
   exit
