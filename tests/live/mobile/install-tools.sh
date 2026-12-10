@@ -27,10 +27,20 @@ download() {
   local url=$1 file=$2 sha=$3
   curl --fail --silent --show-error --location --retry 2 -o "$download_dir/$file" "$url/$file"
   (cd "$download_dir" && printf '%s  %s\n' "$sha" "$file" | shasum -a 256 -c -)
-  tar -xf "$download_dir/$file" -C "$tools_dir"
+  case "$file" in
+    *.zip) unzip -oq "$download_dir/$file" -d "$tools_dir" ;;
+    *) tar -xf "$download_dir/$file" -C "$tools_dir" ;;
+  esac
 }
 download https://github.com/supabase/auth/releases/download/v2.198.0 "$auth_file" "$auth_sha"
 download https://github.com/PostgREST/postgrest/releases/download/v16.6 "$rest_file" "$rest_sha"
+if [[ "$driver" == xcuitest@* ]]; then
+  # This is the WebDriverAgent version bundled with XCUITest driver 13.9.1.
+  download 'https://github.com/appium/appium-ios/releases/download/appium-webdriveragent%4017.2.1' \
+    'WebDriverAgentRunner-Build-Sim-arm64.zip' \
+    '712d805b3264bc16e983b02ec311ce018eca46bc09fed2cd5c0dd320b5ed76db'
+  test -x "$tools_dir/WebDriverAgentRunner-Runner.app/WebDriverAgentRunner-Runner"
+fi
 
 npm install --prefix "$tools_dir" --no-save --no-package-lock --no-audit --no-fund appium@4.1.0
 appium="$tools_dir/node_modules/.bin/appium"

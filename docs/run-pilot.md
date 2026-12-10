@@ -79,6 +79,8 @@ bash tests/live/mobile/install-tools.sh
 npx playwright-core install chromium
 ```
 
+On Apple silicon, the installer also verifies and unpacks Appium’s iPhone simulator test driver. The test uses this prebuilt driver when it connects to the installed app. [Appium’s setup guide](https://appium.github.io/appium-xcuitest-driver/latest/guides/run-prebuilt-wda/)
+
 On a clean Linux machine, use `npx playwright-core install --with-deps chromium` to install Chromium's system libraries too. Get the target ID with `adb devices` or `xcrun simctl list devices booted`. Run the matching command, using your emulator serial or setting `simulator_udid` to your simulator's UDID.
 
 ```sh

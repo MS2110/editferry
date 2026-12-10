@@ -75,6 +75,17 @@ function child(bin, args, env, cwd = dir) {
   proc.on('error', () => {})
   return proc
 }
+async function stopChild(proc) {
+  if (proc.exitCode !== null || proc.signalCode || !proc.pid) return
+  const exited = once(proc, 'exit')
+  const force = setTimeout(() => proc.kill('SIGKILL'), 4000)
+  proc.kill()
+  try {
+    await exited
+  } finally {
+    clearTimeout(force)
+  }
+}
 async function ready(name, url, proc, init) {
   for (let i = 0; i < 100; i++) {
     if (proc.exitCode !== null || !proc.pid)
@@ -585,7 +596,7 @@ async function mobileScenarios(target) {
     const port = mobileGateway.address().port
     await runMobileRestart({
       root, dir, platform, target, mobileTools, port, publicKey,
-      freePort, child, ready, account, seedTask, taskState, login, see,
+      freePort, child, stopChild, ready, account, seedTask, taskState, login, see,
       observer: () => browser('device-b'),
       setOffline(value) {
         offline = value
@@ -614,19 +625,7 @@ try {
   await Promise.all([...browsers].map((browser) => browser.close()))
   gateway?.closeAllConnections()
   gateway?.close()
-  await Promise.all(
-    children.map(async (proc) => {
-      if (proc.exitCode !== null || proc.signalCode || !proc.pid) return
-      const exited = once(proc, 'exit')
-      const force = setTimeout(() => proc.kill('SIGKILL'), 4000)
-      proc.kill()
-      try {
-        await exited
-      } finally {
-        clearTimeout(force)
-      }
-    }),
-  )
+  await Promise.all(children.map(stopChild))
   if (sql) await sql.end()
   await postgres.stop()
   await rm(dir, { recursive: true, force: true })
