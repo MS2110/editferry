@@ -223,6 +223,19 @@ The same test module exports two more checks for your own app:
 
 To match the change on the device to the one on the server, pass `operationTrace` to `verifyOfflineRename`. Its `readPendingId()` callback returns the pending operation ID from the device, available in the editor’s sync status. Its `hasSyncedReceipt(id)` callback checks the test database for an accepted receipt for that ID and the original account. The test compares the ID before and after restart, then checks that its receipt appears only after reconnect. Keep the receipt lookup in your server-side test harness.
 
+```ts
+await verifyOfflineRename({
+  ...fixture,
+  operationTrace: {
+    async readPendingId() {
+      const status = await readDeviceStatus() // Read editor.syncStatus() on the test device.
+      return status.access === 'open' ? status.operationId : null
+    },
+    hasSyncedReceipt: id => testServer.hasSyncedReceipt(originalActor, id),
+  },
+})
+```
+
 [Typed fixture interfaces](../packages/editferry/testing.d.ts) · [Complete two-device example](../tests/live/run.js)
 
 ## Test the packed release
