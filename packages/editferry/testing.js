@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { uuid } from './session-id.js'
 
 // Run against a fresh, disposable record and the same adapter used by the app.
 export async function verifyRenameContract({
@@ -57,14 +58,23 @@ export async function verifyDownloadScope({ download, allowed, wrongWorkspace, u
 // Each callback drives the adopter’s real UI, backend or network fault fixture.
 export async function verifyOfflineRename({
   title, saveOffline, restartOffline, expectPending, beforeReconnect,
-  reconnectWithLostReply, expectSynced, expectPeerTitle, readServer, readDelivery,
+  reconnectWithLostReply, expectSynced, expectPeerTitle, readServer, readDelivery, operationTrace,
 }) {
   const before = await readServer()
   assert.notEqual(title, before.title, 'Choose a new title for the disposable task')
   await saveOffline(title)
   await expectPending(title)
+  let savedId
+  if (operationTrace) {
+    savedId = await operationTrace.readPendingId()
+    assert.ok(typeof savedId === 'string' && uuid.test(savedId), 'The pending edit needs an operation UUID')
+  }
   await restartOffline()
   await expectPending(title)
+  if (operationTrace) {
+    assert.ok((await operationTrace.readPendingId()) === savedId, 'Restart must preserve the operation ID')
+    assert.equal(await operationTrace.hasSyncedReceipt(savedId), false, 'The offline edit already has a server receipt')
+  }
   assert.deepEqual(await readServer(), before, 'The edit must still be local after a cold launch')
   if (beforeReconnect) await beforeReconnect()
   await reconnectWithLostReply()
@@ -75,4 +85,7 @@ export async function verifyOfflineRename({
   assert.deepEqual(await readServer(), {
     title, version: before.version + 1, receipts: before.receipts + 1,
   }, 'Retry must produce exactly one logical rename')
+  if (operationTrace) {
+    assert.equal(await operationTrace.hasSyncedReceipt(savedId), true, 'The saved operation must have its own synced receipt')
+  }
 }

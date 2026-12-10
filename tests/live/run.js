@@ -492,11 +492,7 @@ async function scenarios() {
     await phone.page.getByLabel('workspace ID').fill(id)
     await phone.page.getByRole('button', { name: 'Open task' }).click()
   }
-  let operationId
   async function checkWorkspaceAndExpiry() {
-    await phone.page.getByRole('button', { name: 'Show sync details' }).click()
-    const trace = await phone.page.getByText(/^Operation ID · [a-f\d-]{36}$/i).innerText()
-    operationId = trace.split(' · ')[1]
     await changeWorkspace(randomUUID())
     await see(phone.page, 'Reconnect to verify this device before opening the task.')
     assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
@@ -537,6 +533,24 @@ async function scenarios() {
     },
     expectPeerTitle: (title) => see(desktop.page, title),
     readDelivery: async () => ({ lostReply: dropped, attempts: uploads.length }),
+    operationTrace: {
+      async readPendingId() {
+        await phone.page.getByRole('button', { name: 'Show sync details' }).click()
+        const trace = await phone.page.getByText(/^Operation ID · [a-f\d-]{36}$/i).innerText()
+        await phone.page.getByRole('button', { name: 'Hide sync details' }).click()
+        return trace.split(' · ')[1]
+      },
+      async hasSyncedReceipt(id) {
+        const { rows } = await sql.query(
+          `SELECT EXISTS (
+             SELECT 1 FROM editferry_private.rename_receipts
+             WHERE actor=$1 AND operation=$2 AND result->>'status'='synced'
+           ) AS accepted`,
+          [user.id, id],
+        )
+        return rows[0].accepted
+      },
+    },
     async readServer() {
       const result = await sql.query(
         `select title, title_version as version,
@@ -548,11 +562,6 @@ async function scenarios() {
     },
   })
   console.log(desktopExecutable ? 'PASS installed Linux desktop process restart offline' : 'PASS offline browser process restart')
-  const receipt = await sql.query(
-    "select operation, result->>'status' as status from editferry_private.rename_receipts where operation = $1 and actor = $2",
-    [operationId, user.id],
-  )
-  assert.deepEqual(receipt.rows, [{ operation: operationId, status: 'synced' }])
   console.log('PASS reconnect, lost acknowledgement and second-device delivery')
 
   // The next offline edit starts from the revision downloaded by this device.

@@ -4,6 +4,8 @@ Use fictional records in a disposable development project. The two example clien
 
 ## Set up the backend
 
+The sample uses ordinary Supabase Auth. Keep the sign-in flow and Supabase client your app already has. PowerSync verifies the user's token, and the download rule uses the standard user ID to check who may read the task. [Sample download rule](../powersync/sync-config.yaml)
+
 1. Start a local Supabase project with email/password auth on your own machine and create a confirmed test user. For a fresh CLI checkout, `supabase init`, `supabase start` and `supabase migration up --local` create the stack and apply the pilot migration. On a Square-managed checkout, use the project's managed preview and `npx supabase migration up`.
 2. Run the SQL below as the development database owner. Replace the bracketed value with the test user's ID. Sign in with that same account on both devices. A second confirmed account without a grant exercises account switching.
 3. Give PowerSync a direct logical-replication connection. With WAL level `logical`, create a login with `REPLICATION BYPASSRLS`, grant it schema usage and SELECT on the two published tables, and create the publication shown below. Provision its password through your local secret manager. Use a separate database for bucket storage with a login that can create and manage its tables. Keep receipts outside the publication.
@@ -218,6 +220,8 @@ The same test module exports two more checks for your own app:
 
 - `verifyDownloadScope` compares every row and field actually sent to a device with the list you allow. Supply an assigned user, an unassigned user, and a request for the wrong workspace. Rename the task, revoke access, and restore access. At each step, check every `PUT` in a fresh stream through its first complete checkpoint. The final SQLite row can conceal an earlier title delivered in the same stream.
 - `verifyOfflineRename` drives your app through an offline save, full restart, and a reconnect with a lost reply. Supply callbacks that operate your real screens, read the disposable server row and count accepted edits. The check confirms the server stayed unchanged while offline and the other device saw exactly one rename on reconnect. Use `beforeReconnect` to check your own expiry and workspace rules.
+
+To match the change on the device to the one on the server, pass `operationTrace` to `verifyOfflineRename`. Its `readPendingId()` callback returns the pending operation ID from the device, available in the editor’s sync status. Its `hasSyncedReceipt(id)` callback checks the test database for an accepted receipt for that ID and the original account. The test compares the ID before and after restart, then checks that its receipt appears only after reconnect. Keep the receipt lookup in your server-side test harness.
 
 [Typed fixture interfaces](../packages/editferry/testing.d.ts) · [Complete two-device example](../tests/live/run.js)
 

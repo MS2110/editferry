@@ -31,4 +31,9 @@ export function verifyOfflineRename(fixture: {
   expectPeerTitle(title: string): Promise<void>
   readServer(): Promise<{ title: string; version: number; receipts: number }>
   readDelivery(): Promise<{ lostReply: boolean; attempts: number }>
+  /** Match the pending edit across restart to its accepted receipt for the original actor. */
+  operationTrace?: {
+    readPendingId(): Promise<string | null | undefined>
+    hasSyncedReceipt(operationId: string): Promise<boolean>
+  }
 }): Promise<void>
