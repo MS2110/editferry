@@ -1,0 +1,12 @@
+services:
+  powersync:
+    image: journeyapps/powersync-service:1.29.1
+    command: ["start", "-c", "/config/service.yaml"]
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["./:/config:ro"]
+    environment:
+      PS_SOURCE_URI: ${PS_SOURCE_URI:?Set a direct replication connection URI}
+      PS_STORAGE_URI: ${PS_STORAGE_URI:?Set the bucket database URI}
+      PS_DATABASE_SSLMODE: ${PS_DATABASE_SSLMODE:-verify-full}
+      PS_SUPABASE_JWKS_URI: ${PS_SUPABASE_JWKS_URI:?Set the Supabase Auth JWKS endpoint}
+    extra_hosts: ["host.docker.internal:host-gateway"]

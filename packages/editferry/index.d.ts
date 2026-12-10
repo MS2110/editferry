@@ -1,0 +1,57 @@
+import type { CommonPowerSyncDatabase, Schema } from '@powersync/common'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+export interface TaskScope {
+  readonly project: string
+  readonly actor: string
+  readonly workspace: string
+  readonly task: string
+}
+
+export type RenameOutcome =
+  | { status: 'synced' | 'conflict'; version: number }
+  | { status: 'rejected'; version?: number }
+  | { status: 'denied' }
+
+export interface TaskOperations<Client> {
+  access(client: Client, scope: TaskScope): Promise<boolean>
+  rename(
+    client: Client,
+    scope: TaskScope,
+    operationId: string,
+    edit: { base: number; title: string },
+  ): Promise<RenameOutcome>
+}
+
+export type TaskSnapshot =
+  | { access: 'locked' | 'denied' }
+  | { access: 'open'; expiresAt: number; status: 'loading' }
+  | {
+      access: 'open'
+      expiresAt: number
+      status: 'synced' | 'pending' | 'conflict' | 'rejected'
+      title: string
+      version: number
+      serverTitle?: string
+      waitingForServer?: boolean
+    }
+
+export const taskSchema: Schema
+export function databaseName(scope: TaskScope): string
+
+export class TaskSession<Client extends Pick<SupabaseClient, 'auth'>> {
+  constructor(options: {
+    db: CommonPowerSyncDatabase
+    client: Client
+    scope: TaskScope
+    endpoint: string
+    operations: TaskOperations<Client>
+    windowMs: number
+    isCurrent: () => boolean
+  })
+  refresh(): Promise<void>
+  snapshot(): Promise<TaskSnapshot>
+  save(title: string, seenVersion: number): Promise<void>
+  discard(): Promise<void>
+  close(): Promise<void>
+}

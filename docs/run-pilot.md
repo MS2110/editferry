@@ -1,0 +1,97 @@
+# Run the task pilot
+
+Use fictional records in a disposable development project. The two example clients import the same workspace package, `editferry@0.0.1-alpha.0`. Run `npm ci` at the repository root with Node 22.13 or later. The package has no published release.
+
+## Set up the backend
+
+1. Start a local Supabase project with email/password auth on your own machine and create a confirmed test user. For a fresh CLI checkout, `supabase init`, `supabase start` and `supabase migration up --local` create the stack and apply the pilot migration. On a Square-managed checkout, use the project's managed preview and `npx supabase migration up`.
+2. Run the SQL below as the development database owner. Replace the bracketed value with the test user's ID. Sign in with that same account on both devices. A second confirmed account without a grant exercises account switching.
+3. Give PowerSync a direct logical-replication connection. With WAL level `logical`, create a login with `REPLICATION BYPASSRLS`, grant it schema usage and SELECT on the two published tables, and create the publication shown below. Provision its password through your local secret manager. Use a separate database for bucket storage with a login that can create and manage its tables. Keep receipts outside the publication.
+4. Configure the service environment. `PS_SOURCE_URI` is the replication connection, `PS_STORAGE_URI` is the bucket database, and `PS_SUPABASE_JWKS_URI` is your project's `/auth/v1/.well-known/jwks.json`. Use asymmetric Supabase Auth signing keys and the authenticated audience. Supply container-reachable hostnames, such as `host.docker.internal` for local host services. Set `PS_DATABASE_SSLMODE=disable` only for isolated local database connections. The service defaults to verified TLS in the Compose example.
+5. On your own development machine, run `docker compose -f powersync/compose.yaml up -d`. Forward the loopback service on port 8080 through a device-reachable HTTPS endpoint for the phone. The PowerSync service needs its own route through that proxy, including streaming responses. Point the clients at the external service and Supabase URLs. [PowerSync self-hosting](https://docs.powersync.com/intro/self-hosting) · [Supabase integration](https://docs.powersync.com/integrations/supabase/guide)
+
+```sql
+insert into public.editferry_tasks (id,workspace_id,title,private_notes)
+values ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
+        'Review the task brief', 'Server-only example')
+on conflict (id) do nothing;
+
+insert into public.editferry_task_grants (user_id,workspace_id,task_id,read_title,rename_title)
+values ('<test-user-uuid>', '10000000-0000-4000-8000-000000000001',
+        '20000000-0000-4000-8000-000000000001', true, true)
+on conflict (user_id, workspace_id, task_id) do nothing;
+
+-- For a new, dedicated pilot database. If the publication already exists,
+-- add only the missing tables after inspecting its current membership.
+create publication powersync for table public.editferry_tasks, public.editferry_task_grants;
+```
+
+## Open the clients
+
+| Client | Build and run |
+| --- | --- |
+| Desktop web | Set `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` and `VITE_POWERSYNC_URL`. Run `npm run build:web`. Serve `examples/web/dist/` at the root of a dedicated HTTPS origin or localhost. Open it online once so its service worker can install the app shell and SQLite assets. |
+| Expo mobile | Set `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `EXPO_PUBLIC_POWERSYNC_URL` to device-reachable addresses, then from `examples/mobile` run `npx expo run:android --variant release` or `npx expo run:ios --configuration Release` on a machine with the native toolchain. Use a build with an embedded bundle so it can start without Metro. The pilot uses native OP-SQLite and SecureStore. |
+
+Supply only a Supabase publishable key to either client. Log in and wait for the task title and **Synced** on both. The default task matches the SQL fixture. Use **Change workspace or task** to open another granted scope. Keep ports, HTTPS origin and app installation stable between runs so the device reopens the same database.
+
+## Reproduce the checks
+
+- `npm test` exercises the migration's permissions, projection, receipt replay, conflicts, account checks and the client's lease boundaries.
+- `npm run bundle:mobile` exports the iOS and Android Hermes bundles. An installed-device run is a separate check.
+- With Node 24, install the live harness with `npm ci --prefix tests/live`. Provide standalone Supabase Auth and PostgREST executables via `EDITFERRY_AUTH_BIN` and `EDITFERRY_POSTGREST_BIN`, and a Chromium executable via `EDITFERRY_CHROMIUM`. Run `node tests/live/run.js` as an ordinary user. The harness provisions disposable PostgreSQL databases, runs real auth, RPC and replication services, builds the desktop app and uses separate browser profiles. Credentials are generated for that run. It cleans up the processes and profiles on completion. The tested standalone binaries are available from the [Supabase Auth 2.198.0 release](https://github.com/supabase/auth/releases/tag/v2.198.0) and the [PostgREST 16.6 release](https://github.com/PostgREST/postgrest/releases/tag/v16.6).
+
+| Device check | Expected observation |
+| --- | --- |
+| Enable airplane mode, save a new title, fully quit and launch offline | The saved title reopens as **Saved on this device**. |
+| Reconnect and leave the other device open | **Synced** appears and the second device receives the title. In the live harness the gateway drops the first successful upload response, then verifies one receipt and one revision increment. |
+| Save on the offline device, then rename on the online device | The offline device reports **Needs attention** on reconnect and shows the winning title beside its proposal. Keep the server title or submit a revised one. |
+| Remove rename permission before reconnect | The server title stays intact. The proposal remains visible as **Needs attention**. |
+| Remove read permission before reconnect | The old scope is purged, a content-free notice explains the discarded edit and the server title stays intact. |
+| Sign out while pending, then sign in as the other account | The new account opens its own database. Only the original account can resume its queued edit after revalidation. |
+| Leave the original device disconnected for 15 minutes | The task locks until access is verified again. |
+
+For a packaged desktop release, repeat the full quit and offline launch from the installed executable with its persistent app profile. Record the OS, client build, package version, service configuration and outcome alongside the mobile and web results.
+
+## Verification record · December 10, 2026
+
+The isolated run used PostgreSQL 17.12, Supabase Auth 2.198.0, PostgREST 16.6, PowerSync Service 1.29.1 and the PowerSync web SDK 2.7.2. Two Chromium 153 profiles used independent on-disk databases. The test stopped the first browser process, relaunched its profile with network access disabled and read its pending title. After the gateway dropped the successful write response, retry left the database at revision 2 with exactly one receipt. The other profile displayed the new title.
+
+The run also passed a conflict between two authorized users, a write-permission rejection, a read revocation, an account switch with pending work, an offline workspace switch, and expiry of the simulated 15-minute window. Inspection of a complete PowerSync download confirmed the task ID, title and title revision were the only record fields. The unassigned user and wrong-workspace requests each received zero rows.
+
+Expo prebuild, native module discovery and release Hermes bundle embedding passed for iOS and Android. A startup check with native storage bridges stubbed also restored a valid session offline. Native force-quit and relaunch still require an installed mobile build on a device or emulator. Packaged desktop cold start, Squario integration and the independent second-developer trial are open. PowerSync remains the candidate under test.
+
+## Use the package from a separate app
+
+From Editferry, run `npm pack --workspace editferry --pack-destination /tmp`. In a separate web app, install the resulting tarball and `@powersync/web@2.7.2` alongside your existing Supabase JS client. The pilot package targets a single task-title projection named `editferry_tasks` with `id`, `title` and `title_version`. The integer revision advances once per accepted rename. The two app-owned callbacks in [the example adapter](../examples/shared/workflow.js) define which titles this user may read and which operation receives a rename.
+
+```js
+import { databaseName, taskSchema, TaskSession } from 'editferry'
+import { PowerSyncDatabase } from '@powersync/web'
+
+// These IDs come from your authenticated account and selected task screen.
+let screenIsActive = true
+const scope = { project: supabaseUrl, actor: userId, workspace: workspaceId, task: taskId }
+const db = new PowerSyncDatabase({
+  schema: taskSchema,
+  database: { dbFilename: databaseName(scope), enableMultiTabs: false }
+})
+const task = new TaskSession({
+  db, client: supabase, scope, endpoint: powerSyncUrl, windowMs: 15 * 60_000,
+  operations, isCurrent: () => screenIsActive
+})
+```
+
+Keep one handle per active screen and scope. On open, foreground and reconnect, call `await task.refresh()`. A network failure leaves the last verified lease in place. Call `await task.snapshot()` to render the current access, title, revision and status. Hide the title for locked or denied access. Update the screen on database changes or a timer, and at `expiresAt`. Save with `await task.save(newTitle, revisionSeenWhenEditingBegan)`. On a scope change, hide the old screen, set `screenIsActive = false` and await `task.close()` before opening the next handle. The [example screen](../examples/shared/PilotApp.jsx) implements this lifecycle, including the offline restart path.
+
+`operations.access(client, scope)` returns a boolean. Return false for a confirmed loss of read permission. Throw for an unreachable service so a transient failure preserves the pending edit. `operations.rename(client, scope, operationId, { base, title })` returns the status `synced` or `conflict` with the server title revision in `version`, `rejected` for a terminal write rejection, or `denied` for loss of read access. Transport failures throw so PowerSync retries. The operation must verify the authenticated actor and implement the receipt and revision contract described in the [proposal](task-pilot.md).
+
+For a standalone Vite client, the [working Vite configuration](../examples/web/vite.config.js) shows the worker and WASM settings. The [build step for offline assets](../examples/web/precache.js) generates a service worker with a content-hashed cache of the built HTML, JavaScript workers and SQLite WASM files. Serve the built assets from a stable origin and wait for service-worker activation before testing a full offline launch.
+
+The package exports `verifyRenameContract` from `editferry/testing` for Node tests. Pass your app's `client`, `scope`, `operations`, an `unassigned: { client, actor }` test account, a distinct valid `title`, and `readServerTitle()` returning `{ title, version }`. It renames the disposable fixture through your authorized operation and checks isolation, concurrent duplicate deliveries, replay after commit and stale-revision conflicts. See its use in the [live test](../tests/live/run.js).
+
+## Separate-app trial
+
+A second coding agent installed the packed alpha into a fresh bike-repair web app. With the local test binaries available, the trial took about two minutes to the first offline save. The adopter wrote 63 lines of adapter code and 24 lines of build and offline-shell wiring, plus its own UI. It consulted the source for the screen lifecycle, RPC shape and worker setup. The separate-app instructions above incorporate those findings.
+
+After a full offline Chromium relaunch the repair label was pending, with zero receipts and revision 1 on the server. After a dropped acknowledgement the second profile showed the new label, with one receipt and revision 2. This run reused the pilot migration and PowerSync rules. Adoption against a real client's existing schema, permissions and operations remains a separate milestone.

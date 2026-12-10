@@ -1,0 +1,511 @@
+// Runs only against a fresh loopback cluster and two fresh Chromium profiles.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createServer, request } from 'node:http'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import EmbeddedPostgres from 'embedded-postgres'
+import { chromium } from 'playwright-core'
+import { createClient } from '@supabase/supabase-js'
+import { verifyRenameContract } from 'editferry/testing'
+import { operations, pilot } from '../../examples/shared/workflow.js'
+
+const root = fileURLToPath(new URL('../..', import.meta.url))
+const dir = await mkdtemp(path.join(tmpdir(), 'editferry-test-'))
+const children = []
+const browsers = new Set()
+const host = '127.0.0.1'
+async function freePort() {
+  const socket = createServer()
+  socket.listen(0, host)
+  await once(socket, 'listening')
+  const { port } = socket.address()
+  await new Promise((resolve) => socket.close(resolve))
+  return port
+}
+
+const [pgPort, authPort, restPort, syncPort, webPort] = await Promise.all(Array.from({ length: 5 }, freePort))
+const origin = 'http://' + host + ':' + webPort
+const publicKey = 'editferry-loopback-test' // The fixture gateway only routes HTTP; downstream services verify JWTs.
+const password = randomBytes(32).toString('hex')
+const pgUri = 'postgresql://postgres:' + password + '@' + host + ':' + pgPort
+const postgres = new EmbeddedPostgres({
+  databaseDir: path.join(dir, 'database'),
+  port: pgPort,
+  user: 'postgres',
+  password,
+  persistent: false,
+  onLog() {},
+  onError() {},
+  postgresFlags: ['-c', 'wal_level=logical', '-c', 'listen_addresses=127.0.0.1', '-k', dir],
+})
+let sql, gateway
+function child(bin, args, env, cwd = dir) {
+  const proc = spawn(bin, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  children.push(proc)
+  for (const stream of [proc.stdout, proc.stderr])
+    stream.on('data', (chunk) => {
+      const diagnostic = chunk
+        .toString()
+        .match(
+          /(?:permission denied for (?:schema|table|database) [a-z_]+|relation [\"a-z_.]+ does not exist|extension [\"a-z_]+ is not available|schema [\"a-z_]+ does not exist|SQLSTATE [A-Z0-9]{5}|PSYNC_[A-Z0-9_]+)/i,
+        )
+      if (diagnostic) proc.diagnostic = diagnostic[0]
+    })
+  proc.on('error', () => {})
+  return proc
+}
+async function ready(name, url, proc) {
+  for (let i = 0; i < 100; i++) {
+    if (proc.exitCode !== null || !proc.pid)
+      throw new Error(name + ' failed to start. ' + (proc.diagnostic || ''))
+    try {
+      if ((await fetch(url)).ok) return
+    } catch {
+      /* Still starting. */
+    }
+    await delay(150)
+  }
+  throw new Error(name + ' did not become ready.')
+}
+
+let dropAck = false
+let dropped = false
+const uploads = []
+async function serve(req, res) {
+  const url = new URL(req.url, origin)
+  const routes = [
+    ['/auth/v1', authPort],
+    ['/rest/v1', restPort],
+    ['/powersync', syncPort],
+  ]
+  for (const [prefix, port] of routes) {
+    if (!url.pathname.startsWith(prefix + '/')) continue
+    const upstream = request(
+      {
+        host,
+        port,
+        path: url.pathname.slice(prefix.length) + url.search,
+        method: req.method,
+        headers: req.headers,
+      },
+      (response) => {
+        if (url.pathname.endsWith('/rpc/editferry_rename_task') && response.statusCode === 200) {
+          uploads.push(response.statusCode)
+          if (dropAck) {
+            dropAck = false
+            dropped = true
+            response.resume()
+            res.destroy()
+            return
+          }
+        }
+        res.writeHead(response.statusCode, response.headers)
+        response.pipe(res)
+      },
+    )
+    upstream.on('error', () => {
+      if (!res.headersSent) res.writeHead(502)
+      res.end()
+    })
+    res.on('close', () => upstream.destroy())
+    req.pipe(upstream)
+    return
+  }
+  const file = path.resolve(dir, 'web', '.' + (url.pathname === '/' ? '/index.html' : url.pathname))
+  if (!file.startsWith(path.join(dir, 'web') + path.sep)) {
+    res.writeHead(404).end()
+    return
+  }
+  try {
+    const body = await readFile(file)
+    const type = { '.js': 'application/javascript', '.html': 'text/html', '.wasm': 'application/wasm' }[
+      path.extname(file)
+    ]
+    res.writeHead(200, { 'content-type': type || 'application/octet-stream' }).end(body)
+  } catch {
+    res.writeHead(404).end()
+  }
+}
+
+async function setup() {
+  const authBin = process.env.EDITFERRY_AUTH_BIN || 'auth'
+  const restBin = process.env.EDITFERRY_POSTGREST_BIN || 'postgrest'
+  await postgres.initialise()
+  await postgres.start()
+  sql = postgres.getPgClient()
+  await sql.connect()
+  await sql.query(`CREATE ROLE pilot_storage LOGIN PASSWORD '${password}'`)
+  await sql.query('CREATE DATABASE buckets OWNER pilot_storage')
+  await sql.query(`CREATE ROLE pilot_replication LOGIN REPLICATION BYPASSRLS PASSWORD '${password}'`)
+  await sql.query(`
+    CREATE ROLE anon NOLOGIN;
+    CREATE ROLE authenticated NOLOGIN;
+    CREATE ROLE authenticator LOGIN PASSWORD '${password}';
+    GRANT authenticated, anon TO authenticator;
+    CREATE ROLE supabase_auth_admin LOGIN PASSWORD '${password}';
+    CREATE SCHEMA auth AUTHORIZATION supabase_auth_admin;
+    GRANT CREATE ON DATABASE postgres TO supabase_auth_admin;
+    ALTER ROLE supabase_auth_admin SET search_path = auth,public;
+  `)
+  const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const kid = randomUUID()
+  const signing = {
+    ...keys.privateKey.export({ format: 'jwk' }),
+    kid,
+    alg: 'ES256',
+    use: 'sig',
+    key_ops: ['sign', 'verify'],
+  }
+  const pub = { ...keys.publicKey.export({ format: 'jwk' }), kid, alg: 'ES256', use: 'sig' }
+  const auth = child(authBin, [], {
+    GOTRUE_API_HOST: host,
+    GOTRUE_API_PORT: authPort,
+    API_EXTERNAL_URL: origin + '/auth/v1',
+    DB_NAMESPACE: 'auth',
+    GOTRUE_DB_NAMESPACE: 'auth',
+    GOTRUE_SITE_URL: origin,
+    GOTRUE_DB_DRIVER: 'postgres',
+    GOTRUE_DB_DATABASE_URL: pgUri.replace('postgres:', 'supabase_auth_admin:') + '/postgres',
+    GOTRUE_JWT_SECRET: randomBytes(48).toString('hex'),
+    GOTRUE_JWT_KEYS: JSON.stringify([signing]),
+    GOTRUE_JWT_KEY_ID: kid,
+    GOTRUE_JWT_AUD: 'authenticated',
+    GOTRUE_JWT_EXP: '3600',
+    GOTRUE_JWT_DEFAULT_GROUP_NAME: 'authenticated',
+    GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true',
+    GOTRUE_MAILER_AUTOCONFIRM: 'true',
+    GOTRUE_DISABLE_SIGNUP: 'false',
+  })
+  await ready('Supabase Auth', 'http://' + host + ':' + authPort + '/health', auth)
+  await sql.query(`CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid STABLE LANGUAGE sql AS
+    $$ SELECT (nullif(current_setting('request.jwt.claims', true),'')::jsonb->>'sub')::uuid $$;
+    GRANT USAGE ON SCHEMA auth TO authenticated;`)
+  const migrations = path.join(root, 'supabase/migrations')
+  for (const file of (await readdir(migrations)).sort())
+    await sql.query(await readFile(path.join(migrations, file), 'utf8'))
+  await sql.query(
+    'CREATE PUBLICATION powersync FOR TABLE public.editferry_tasks, public.editferry_task_grants',
+  )
+  await sql.query('GRANT USAGE ON SCHEMA public TO pilot_replication')
+  await sql.query('GRANT SELECT ON public.editferry_tasks, public.editferry_task_grants TO pilot_replication')
+  const rest = child(restBin, [], {
+    PGRST_DB_URI: pgUri.replace('postgres:', 'authenticator:') + '/postgres',
+    PGRST_DB_ANON_ROLE: 'anon',
+    PGRST_DB_SCHEMAS: 'public',
+    PGRST_SERVER_HOST: host,
+    PGRST_SERVER_PORT: restPort,
+    PGRST_JWT_SECRET: JSON.stringify({ keys: [pub] }),
+  })
+  await ready('PostgREST', 'http://' + host + ':' + restPort + '/', rest)
+  await writeFile(
+    path.join(dir, 'sync-config.yaml'),
+    await readFile(path.join(root, 'powersync/sync-config.yaml')),
+  )
+  const config = (await readFile(path.join(root, 'powersync/service.yaml'), 'utf8')).replace(
+    'port: 8080',
+    'port: ' + syncPort,
+  )
+  await writeFile(
+    path.join(dir, 'service.yaml'),
+    config + '\ntelemetry:\n  disable_telemetry_sharing: true\n',
+  )
+  await mkdir(path.join(dir, '.probes'))
+  const ps = child(
+    process.execPath,
+    [
+      path.join(root, 'tests/live/node_modules/@powersync/service-image/lib/entry.js'),
+      'start',
+      '-c',
+      path.join(dir, 'service.yaml'),
+    ],
+    {
+      PS_SOURCE_URI: pgUri.replace('postgres:', 'pilot_replication:') + '/postgres',
+      PS_STORAGE_URI: pgUri.replace('postgres:', 'pilot_storage:') + '/buckets',
+      PS_DATABASE_SSLMODE: 'disable',
+      PS_SUPABASE_JWKS_URI: 'http://' + host + ':' + authPort + '/.well-known/jwks.json',
+    },
+  )
+  await ready('PowerSync', 'http://' + host + ':' + syncPort + '/probes/liveness', ps)
+  const web = path.join(root, 'examples/web')
+  const build = child(
+    process.execPath,
+    [path.join(root, 'node_modules/vite/bin/vite.js'), 'build', '--outDir', path.join(dir, 'web')],
+    {
+      VITE_SUPABASE_URL: origin,
+      VITE_SUPABASE_PUBLISHABLE_KEY: publicKey,
+      VITE_POWERSYNC_URL: origin + '/powersync',
+    },
+    web,
+  )
+  assert.equal((await once(build, 'exit'))[0], 0)
+  const precache = child(process.execPath, [path.join(web, 'precache.js'), path.join(dir, 'web')], {}, web)
+  assert.equal((await once(precache, 'exit'))[0], 0)
+  gateway = createServer((req, res) => void serve(req, res))
+  gateway.listen(webPort, host)
+  await once(gateway, 'listening')
+}
+
+async function account() {
+  const client = createClient(origin, publicKey, { auth: { persistSession: false, autoRefreshToken: false } })
+  const email = randomUUID() + '@example.test'
+  const pass = randomBytes(30).toString('hex')
+  const { data, error } = await client.auth.signUp({ email, password: pass })
+  if (error || !data.session) throw new Error('Could not provision local test account.')
+  return { email, pass, id: data.user.id, token: data.session.access_token }
+}
+
+async function browser(profile, offline = false) {
+  const context = await chromium.launchPersistentContext(path.join(dir, profile), {
+    executablePath: process.env.EDITFERRY_CHROMIUM || undefined,
+    headless: true,
+    offline,
+  })
+  browsers.add(context)
+  const page = await context.newPage()
+  page.setDefaultTimeout(25000)
+  await page.goto(origin)
+  return { context, page }
+}
+async function login(page, who) {
+  await page.getByLabel('Email', { exact: true }).fill(who.email)
+  await page.getByLabel('Password', { exact: true }).fill(who.pass)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+}
+const see = (page, value) => page.getByText(value, { exact: true }).waitFor()
+async function rename(page, title) {
+  await page.getByLabel('Task title', { exact: true }).fill(title)
+  await page.getByRole('button', { name: 'Save title' }).click()
+}
+
+// Inspect the completed download independently of the screen and local schema.
+async function downloadedRows(who, workspace) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetch(origin + '/powersync/sync/stream', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        authorization: 'Token ' + who.token,
+        accept: 'application/x-ndjson',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        parameters: { workspace, task: pilot.task },
+        raw_data: true,
+        streams: { include_defaults: true, subscriptions: [] },
+      }),
+    })
+    assert.equal(response.status, 200)
+    const rows = []
+    let buffer = ''
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+      const lines = (buffer + chunk).split('\n')
+      buffer = lines.pop()
+      for (const line of lines) {
+        const part = JSON.parse(line)
+        for (const entry of part.data?.data ?? []) {
+          if (entry.op === 'PUT')
+            rows.push({ id: entry.object_id, table: entry.object_type, fields: JSON.parse(entry.data) })
+        }
+        if (part.checkpoint_complete) return rows
+      }
+    }
+    throw new Error('Download ended before the checkpoint.')
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
+}
+
+async function scenarios() {
+  const user = await account()
+  const other = await account()
+  const colleague = await account()
+  await sql.query(
+    'INSERT INTO public.editferry_tasks(id,workspace_id,title,private_notes) VALUES($1,$2,$3,$4)',
+    [pilot.task, pilot.workspace, 'First title', randomUUID()],
+  )
+  await sql.query(
+    'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
+    [pilot.task, pilot.workspace, user.id],
+  )
+  let phone = await browser('device-a')
+  const desktop = await browser('device-b')
+  await Promise.all([login(phone.page, user), login(desktop.page, user)])
+  await Promise.all([see(phone.page, 'First title'), see(desktop.page, 'First title')])
+  const [allowed, wrongWorkspace, unassigned] = await Promise.all([
+    downloadedRows(user, pilot.workspace),
+    downloadedRows(user, randomUUID()),
+    downloadedRows(other, pilot.workspace),
+  ])
+  assert.deepEqual(allowed, [
+    {
+      id: pilot.task,
+      table: 'editferry_tasks',
+      fields: { id: pilot.task, title: 'First title', title_version: 1 },
+    },
+  ])
+  assert.deepEqual(wrongWorkspace, [])
+  assert.deepEqual(unassigned, [])
+  console.log('PASS field projection, workspace and account filtering in the actual download')
+  await phone.page.evaluate(async () => {
+    await navigator.serviceWorker.ready
+  })
+  await phone.context.setOffline(true)
+  await rename(phone.page, 'Saved offline')
+  await see(phone.page, 'Saved on this device')
+  await phone.context.close()
+  browsers.delete(phone.context)
+  phone = await browser('device-a', true)
+  await see(phone.page, 'Saved offline')
+  await see(phone.page, 'Saved on this device')
+  console.log('PASS offline browser process restart')
+
+  async function changeWorkspace(id) {
+    await phone.page.getByRole('button', { name: 'Change workspace or task' }).click()
+    await phone.page.getByLabel('workspace ID').fill(id)
+    await phone.page.getByRole('button', { name: 'Open task' }).click()
+  }
+  await changeWorkspace(randomUUID())
+  await see(phone.page, 'Reconnect to verify this device before opening the task.')
+  assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
+  await changeWorkspace(pilot.workspace)
+  await see(phone.page, 'Saved on this device')
+  console.log('PASS offline workspace switch with a queued edit')
+
+  await phone.page.clock.install()
+  await phone.page.clock.fastForward(pilot.windowMs + 1000)
+  await see(phone.page, 'Reconnect to verify this device before opening the task.')
+  assert.equal(await phone.page.getByText('Saved offline', { exact: true }).count(), 0)
+  console.log('PASS offline lease expiry with a queued edit')
+
+  dropAck = true
+  await phone.context.setOffline(false)
+  await see(phone.page, 'Synced')
+  await see(desktop.page, 'Saved offline')
+  assert.ok(dropped && uploads.length >= 2)
+  assert.equal((await sql.query('select title_version from public.editferry_tasks')).rows[0].title_version, 2)
+  assert.equal(
+    (await sql.query('select count(*)::int as n from editferry_private.rename_receipts')).rows[0].n,
+    1,
+  )
+  console.log('PASS reconnect, lost acknowledgement and second-device delivery')
+
+  await phone.context.setOffline(true)
+  await rename(phone.page, 'Phone proposal')
+  await see(phone.page, 'Saved on this device')
+  await sql.query(
+    'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
+    [pilot.task, pilot.workspace, colleague.id],
+  )
+  await desktop.page.getByRole('button', { name: 'Sign out' }).click()
+  await login(desktop.page, colleague)
+  await see(desktop.page, 'Saved offline')
+  await rename(desktop.page, 'Desktop edit')
+  await see(desktop.page, 'Desktop edit')
+  await see(desktop.page, 'Synced')
+  await phone.context.setOffline(false)
+  await see(phone.page, 'Needs attention')
+  await see(phone.page, 'Current server title · Desktop edit')
+  await phone.page.getByRole('button', { name: 'Use server title' }).click()
+  await see(phone.page, 'Desktop edit')
+  console.log('PASS concurrent title conflict and resolution')
+
+  await phone.context.setOffline(true)
+  await rename(phone.page, 'Private pending title')
+  await see(phone.page, 'Saved on this device')
+  // Block the original session's write path while switching users.
+  await sql.query('UPDATE public.editferry_task_grants SET rename_title=false WHERE user_id=$1', [user.id])
+  await phone.page.getByRole('button', { name: 'Sign out' }).click()
+  await phone.context.setOffline(false)
+  await login(phone.page, other)
+  await see(phone.page, 'Access removed. Local task data and any pending edit are discarded.')
+  assert.equal(await phone.page.getByText('Private pending title', { exact: true }).count(), 0)
+  assert.equal(
+    (
+      await sql.query('select count(*)::int as n from editferry_private.rename_receipts where actor=$1', [
+        other.id,
+      ])
+    ).rows[0].n,
+    0,
+  )
+  console.log('PASS account isolation with a queued edit')
+  await phone.page.getByRole('button', { name: 'Sign out' }).click()
+  await login(phone.page, user)
+  await see(phone.page, 'Needs attention')
+  await see(phone.page, 'Private pending title')
+  await phone.page.getByRole('button', { name: 'Use server title' }).click()
+  await see(phone.page, 'Desktop edit')
+  console.log('PASS server rejection after write permission change')
+
+  await phone.context.setOffline(true)
+  await rename(phone.page, 'Revoked edit')
+  await see(phone.page, 'Saved on this device')
+  await sql.query('DELETE FROM public.editferry_task_grants WHERE user_id=$1', [user.id])
+  await phone.context.setOffline(false)
+  await see(phone.page, 'Access removed. Local task data and any pending edit are discarded.')
+  assert.equal(await phone.page.getByText('Revoked edit', { exact: true }).count(), 0)
+  assert.equal((await sql.query('select title from public.editferry_tasks')).rows[0].title, 'Desktop edit')
+  const uploadsBeforeRegrant = uploads.length
+  await sql.query(
+    'INSERT INTO public.editferry_task_grants(task_id,workspace_id,user_id,read_title,rename_title) VALUES($1,$2,$3,true,true)',
+    [pilot.task, pilot.workspace, user.id],
+  )
+  await see(phone.page, 'Desktop edit')
+  await see(phone.page, 'Synced')
+  assert.equal(uploads.length, uploadsBeforeRegrant)
+  assert.equal((await sql.query('select title_version from public.editferry_tasks')).rows[0].title_version, 3)
+  console.log('PASS revocation and clean regrant without replaying the discarded edit')
+
+  const sessionClient = (who) => createClient(origin, publicKey, { accessToken: async () => who.token })
+  const client = sessionClient(user)
+  await verifyRenameContract({
+    client,
+    scope: { project: origin, actor: user.id, task: pilot.task, workspace: pilot.workspace },
+    unassigned: { client: sessionClient(other), actor: other.id },
+    operations,
+    title: 'Contract check',
+    async readServerTitle() {
+      const { data, error } = await client
+        .from('editferry_tasks')
+        .select('title, title_version')
+        .eq('id', pilot.task)
+        .single()
+      if (error) throw new Error('Could not read the server title')
+      return { title: data.title, version: data.title_version }
+    },
+  })
+  console.log('PASS packaged adapter contract, including concurrent duplicate deliveries')
+}
+
+try {
+  await setup()
+  await scenarios()
+} finally {
+  await Promise.all([...browsers].map((browser) => browser.close()))
+  gateway?.closeAllConnections()
+  gateway?.close()
+  await Promise.all(
+    children.map(async (proc) => {
+      if (proc.exitCode !== null || proc.signalCode || !proc.pid) return
+      const exited = once(proc, 'exit')
+      const force = setTimeout(() => proc.kill('SIGKILL'), 4000)
+      proc.kill()
+      try {
+        await exited
+      } finally {
+        clearTimeout(force)
+      }
+    }),
+  )
+  if (sql) await sql.end()
+  await postgres.stop()
+  await rm(dir, { recursive: true, force: true })
+}

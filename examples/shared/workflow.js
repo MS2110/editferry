@@ -1,0 +1,36 @@
+export const pilot = {
+  windowMs: 15 * 60 * 1000,
+  workspace: '10000000-0000-4000-8000-000000000001',
+  task: '20000000-0000-4000-8000-000000000001',
+}
+
+async function call(client, name, args) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 8000)
+  try {
+    const { data, error, status } = await client.rpc(name, args).abortSignal(controller.signal)
+    if (!error) return data
+    if (status === 403) return { status: 'denied' }
+    throw new Error('Cannot verify task access.')
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+function params({ actor, workspace, task }) {
+  return { p_actor: actor, p_workspace: workspace, p_task: task }
+}
+
+export const operations = {
+  async access(client, scope) {
+    return (await call(client, 'editferry_task_access', params(scope))) === true
+  },
+  rename(client, scope, operation, { base, title }) {
+    return call(client, 'editferry_rename_task', {
+      ...params(scope),
+      p_operation: operation,
+      p_base: base,
+      p_title: title,
+    })
+  },
+}

@@ -1,0 +1,13 @@
+config:
+  edition: 3
+streams:
+  my_task_title:
+    auto_subscribe: true
+    query: |
+      SELECT id, title, title_version FROM editferry_tasks
+      WHERE workspace_id = connection.parameter('workspace')
+        AND id = connection.parameter('task')
+        AND id IN (
+          SELECT task_id FROM editferry_task_grants
+          WHERE user_id = auth.user_id() AND read_title = true
+        )

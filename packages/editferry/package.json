@@ -1,0 +1,38 @@
+{
+  "name": "editferry",
+  "version": "0.0.1-alpha.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./testing": {
+      "types": "./testing.d.ts",
+      "default": "./testing.js"
+    }
+  },
+  "dependencies": {
+    "@noble/hashes": "2.2.0",
+    "@powersync/common": "2.5.1"
+  },
+  "peerDependencies": {
+    "@supabase/supabase-js": "^2.120.0"
+  },
+  "description": "Experimental PowerSync task-title integration for existing Supabase clients.",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "LICENSE",
+    "testing.js",
+    "testing.d.ts"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MS2110/editferry.git",
+    "directory": "packages/editferry"
+  },
+  "types": "./index.d.ts"
+}

@@ -1,0 +1,15 @@
+replication:
+  connections:
+    - type: postgresql
+      uri: !env PS_SOURCE_URI
+      sslmode: !env PS_DATABASE_SSLMODE
+storage:
+  type: postgresql
+  uri: !env PS_STORAGE_URI
+  sslmode: !env PS_DATABASE_SSLMODE
+port: 8080
+sync_config:
+  path: sync-config.yaml
+client_auth:
+  jwks_uri: !env PS_SUPABASE_JWKS_URI
+  audience: [authenticated]
