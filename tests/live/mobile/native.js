@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { access, copyFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
@@ -35,11 +35,12 @@ async function build(bin, args, cwd, env) {
   assert.equal((await once(child, 'exit'))[0], 0, `${path.basename(bin)} failed in the mobile release build.`)
 }
 
-export async function installRelease({ root, dir, platform, target, port, publicKey }) {
+export async function stageRelease({ root, port, publicKey }) {
   const appId = 'org.editferry.taskpilot.restart.r' + randomBytes(5).toString('hex')
-  // Keep the staged app at the same depth as examples/mobile for Metro, imports and autolinking.
-  const project = await mkdtemp(path.join(root, 'examples/.mobile-restart-'))
-  const source = path.join(root, 'examples/mobile')
+  const source = await realpath(path.join(root, 'examples/mobile'))
+  // Use tracked source paths so local configuration and generated files stay out of the release.
+  const { stdout } = await exec('git', ['ls-files', '-z', '--deduplicate', '--', '.'], { cwd: source })
+  const modules = stdout.split('\0').filter((file) => /\.(?:[cm]?js|jsx)$/.test(file))
   const url = `http://127.0.0.1:${port}`
   const env = {
     ...process.env,
@@ -50,13 +51,19 @@ export async function installRelease({ root, dir, platform, target, port, public
     EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: publicKey,
     EXPO_PUBLIC_POWERSYNC_URL: url + '/powersync',
   }
-  const tcp = `tcp:${port}`
-  let uninstall, removeForward
+  // Keep the staged app at the same depth as examples/mobile for Metro, imports and autolinking.
+  const project = await mkdtemp(path.join(root, 'examples/.mobile-restart-'))
+  const close = () => rm(project, { recursive: true, force: true })
   try {
-    await Promise.all(['package.json', 'index.js', 'auth-storage.mjs', 'metro.config.cjs'].map((file) =>
-      copyFile(path.join(source, file), path.join(project, file)),
-    ))
-    const config = JSON.parse(await readFile(path.join(source, 'app.json'), 'utf8'))
+    for (const file of ['package.json', 'app.json', ...modules]) {
+      const from = path.join(source, file)
+      const to = path.join(project, file)
+      assert.equal(await realpath(from), from, 'Expected example app files without symlinks.')
+      await mkdir(path.dirname(to), { recursive: true })
+      await copyFile(from, to)
+    }
+    const configPath = path.join(project, 'app.json')
+    const config = JSON.parse(await readFile(configPath, 'utf8'))
     config.expo.android.package = appId
     config.expo.ios.bundleIdentifier = appId
     config.expo.ios.infoPlist = {
@@ -64,7 +71,19 @@ export async function installRelease({ root, dir, platform, target, port, public
         NSExceptionDomains: { '127.0.0.1': { NSExceptionAllowsInsecureHTTPLoads: true } },
       },
     }
-    await writeFile(path.join(project, 'app.json'), JSON.stringify(config))
+    await writeFile(configPath, JSON.stringify(config))
+    return { appId, project, env, close }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
+export async function installRelease({ root, dir, platform, target, port, publicKey }) {
+  const { appId, project, env, close } = await stageRelease({ root, port, publicKey })
+  const tcp = `tcp:${port}`
+  let uninstall, removeForward
+  try {
     await build(process.execPath, [path.join(root, 'node_modules/expo/bin/cli'), 'prebuild', '--no-install', '--platform', platform], project, env)
     if (platform === 'android') {
       const android = path.join(project, 'android')
@@ -125,6 +144,6 @@ export async function installRelease({ root, dir, platform, target, port, public
     await Promise.allSettled([uninstall?.(), removeForward?.()])
     throw error
   } finally {
-    await rm(project, { recursive: true, force: true })
+    await close()
   }
 }
