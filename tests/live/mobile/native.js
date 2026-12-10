@@ -9,17 +9,22 @@ import { promisify } from 'node:util'
 const exec = promisify(execFile)
 const shell = async (bin, args, timeout = 60000) => (await exec(bin, args, { timeout })).stdout.trim()
 
-export async function mobileTarget(platform, id) {
+export async function mobileTarget(platform, id, run = shell) {
   if (platform === 'android') {
-    assert.match(id, /^emulator-\d+$/, 'Choose a running Android emulator from adb devices.')
-    const adb = (...args) => shell('adb', ['-s', id, ...args])
-    assert.equal(await adb('shell', 'getprop', 'sys.boot_completed'), '1', 'Boot the Android emulator first.')
+    const devices = await run('adb', ['devices'])
+    const connected = devices.split('\n').some(line => {
+      const [serial, state] = line.trim().split(/\s+/)
+      return serial === id && state === 'device'
+    })
+    assert.ok(connected, 'Choose an Android target listed as “device” by adb devices.')
+    const adb = (...args) => run('adb', ['-s', id, ...args])
+    assert.equal(await adb('shell', 'getprop', 'sys.boot_completed'), '1', 'Wait for the Android target to finish booting.')
     const abi = await adb('shell', 'getprop', 'ro.product.cpu.abi')
-    assert.ok(['x86_64', 'arm64-v8a'].includes(abi), 'Choose a 64-bit Android emulator.')
+    assert.ok(['x86_64', 'arm64-v8a'].includes(abi), 'Choose a 64-bit Android test phone or emulator.')
     return { id, adb, abi }
   }
   assert.match(id, /^[\da-f-]{36}$/i, 'Choose an available iPhone simulator UDID from simctl list.')
-  const sim = (...args) => shell('xcrun', ['simctl', ...args], args[0] === 'bootstatus' ? 600_000 : 180_000)
+  const sim = (...args) => run('xcrun', ['simctl', ...args], args[0] === 'bootstatus' ? 600_000 : 180_000)
   const { devices } = JSON.parse(await sim('list', 'devices', 'available', '--json'))
   assert.ok(Object.values(devices).flat().some((d) => d.udid === id), 'The selected iOS simulator is unavailable.')
   return { id, sim }
@@ -72,7 +77,7 @@ export async function installRelease({ root, dir, platform, target, port, public
       await shell('unzip', ['-t', apk, 'assets/index.android.bundle'])
       uninstall = () => target.adb('uninstall', appId)
       await target.adb('install', apk)
-      // Android emulator loopback reaches this one host listener through adb.
+      // The Android target reaches this one host listener through adb.
       await target.adb('reverse', '--no-rebind', tcp, tcp)
       removeForward = () => target.adb('reverse', '--remove', tcp)
     } else {

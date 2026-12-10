@@ -30,7 +30,7 @@ const mobileBrowser = mode === '--mobile-browser' && process.argv.length === 3
 const mobileRenewal = mode === '--mobile-renewal' && process.argv.length === 3
 const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root) : null
 if (mode && !upgrade && !mobileBrowser && !mobileRenewal && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
-  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile-renewal | --mobile android|ios <emulator or simulator ID>]')
+  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile-browser | --mobile-renewal | --mobile android|ios <device or simulator ID>]')
 }
 if ((mobile || mobileBrowser || mobileRenewal) && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
   throw new Error('The mobile pilot scenarios use the RPC transport. Run desktop and Edge checks separately.')

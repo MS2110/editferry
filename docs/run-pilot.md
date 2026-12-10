@@ -81,11 +81,11 @@ The test uses Chromium with simulated AppState, connectivity and SecureStore. Th
 
 ## Run the installed mobile restart test
 
-Use a clean development machine with Node 24.15 or later in the Node 24 series and a booted Android emulator or an available iPhone simulator. Leave the app in the foreground during the test.
+Use a clean development machine with Node 24.15 or later in the Node 24 series and a connected Android test phone, a booted Android emulator or an available iPhone simulator. Unlock the device and leave the app in the foreground during the test.
 
 | Target | Native tools |
 | --- | --- |
-| Android | x64 Linux, JDK 17, `ANDROID_HOME` pointing at an SDK with platform 36, Build Tools 36.0.0 and NDK 27.1.12297006, Platform Tools on `PATH`, and an API 36 x86_64 emulator such as Pixel 6. |
+| Android | x64 Linux, JDK 17, `ANDROID_HOME` pointing at an SDK with platform 36, Build Tools 36.0.0 and NDK 27.1.12297006, and Platform Tools on `PATH`. Use a 64-bit API 36 test phone over USB or an API 36 x86_64 emulator such as Pixel 6. |
 | iOS | Apple silicon macOS, Xcode 26.3, the iOS 26.2 simulator runtime, and CocoaPods. Use an iPhone 17 simulator. |
 
 From the repository root, install the app dependencies, isolated backend tools and Chromium observer.
@@ -99,10 +99,10 @@ npx playwright-core install chromium
 
 On Apple silicon, the installer also verifies and unpacks Appium’s iPhone simulator test driver. The test uses this prebuilt driver when it connects to the installed app. [Appium’s setup guide](https://appium.github.io/appium-xcuitest-driver/latest/guides/run-prebuilt-wda/)
 
-On a clean Linux machine, use `npx playwright-core install --with-deps chromium` to install Chromium's system libraries too. Get the target ID with `adb devices` or `xcrun simctl list devices available`. The iOS runner starts the selected simulator after the test backend is ready and the release has built. Run the matching command, using your emulator serial or setting `simulator_udid` to your simulator's UDID.
+On a clean Linux machine, use `npx playwright-core install --with-deps chromium` to install Chromium's system libraries too. For a USB test phone, enable USB debugging and accept the developer machine’s authorization prompt on the phone. Set `android_serial` to the phone or emulator serial listed as `device` in `adb devices`. On iOS, set `simulator_udid` from `xcrun simctl list devices available`. The runner starts the selected simulator after the backend is ready and the release has built. [Android device setup](https://developer.android.com/tools/adb#Enabling)
 
 ```sh
-node tests/live/run.js --mobile android emulator-5554
+node tests/live/run.js --mobile android "$android_serial"
 node tests/live/run.js --mobile ios "$simulator_udid"
 ```
 
