@@ -92,7 +92,7 @@ The runner builds and installs a Release app with an embedded bundle and a uniqu
 
 The account and expiry checks queue another edit and wait for the full 15-minute offline access window. They check that the title stays hidden after an offline restart and while signed in as an unassigned account. When the original account signs in and revalidates, the queued edit must reach the second client. The runner removes its test app and temporary backend when it finishes.
 
-The [Installed mobile restart workflow](../.github/workflows/mobile-restart.yml) runs both targets on standard GitHub-hosted runners for the public repository. It runs when a pull request changes the mobile app or its offline workflow. Maintainers can also start it manually. It uses disposable test accounts and needs no repository secrets or signing account. The installed scenarios still need their first successful Android and iOS run.
+Use the local commands above during development. For one combined hosted run after a batch is ready, a maintainer can create the `run-mobile-restart` label and apply it to the pull request. Applying the label starts Android and iOS together. To run a later batch, remove and reapply the label. Once the workflow is on the default branch, maintainers can also start it from the Actions tab. The [mobile workflow](../.github/workflows/mobile-restart.yml) uses disposable test accounts. The installed scenarios still need their first successful Android and iOS run.
 
 ## Run from a fresh checkout
 
