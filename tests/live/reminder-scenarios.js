@@ -23,7 +23,7 @@ class FakeProvider {
   }
 }
 
-export async function reminderScenarios({ origin, sql, client, unassigned, workspace, task, user, phone, desktop, see, rename, downloadedRows }) {
+export async function reminderScenarios({ reminderEdge, origin, sql, client, unassigned, workspace, task, user, phone, desktop, see, rename, downloadedRows }) {
   const account = 'prototype-account'
   const otherAccount = 'different-workspace'
   const otherWorkspace = randomUUID()
@@ -148,9 +148,9 @@ export async function reminderScenarios({ origin, sql, client, unassigned, works
   assert.equal(provider.effects.size, 2)
   console.log('PASS worker recovery before and after submission, stable keys and reconciliation before retry')
 
-  const webhookSecret = randomBytes(32)
-  const handle = reminderWebhook({ db: sql, webhookSecret })
-  const post = (event, signedBody = JSON.stringify(event)) => handle(new Request('http://127.0.0.1/reminder', {
+  const webhookSecret = reminderEdge?.secret ?? randomBytes(32)
+  const handle = reminderEdge ? fetch : reminderWebhook({ db: sql, webhookSecret })
+  const post = (event, signedBody = JSON.stringify(event)) => handle(new Request(origin + '/functions/v1/editferry-reminder-webhook', {
     method: 'POST',
     body: JSON.stringify(event),
     headers: { 'x-editferry-signature': createHmac('sha256', webhookSecret).update(signedBody).digest('hex') },
@@ -161,6 +161,11 @@ export async function reminderScenarios({ origin, sql, client, unassigned, works
   assert.equal((await post(delivered, JSON.stringify(delayed))).status, 401)
   assert.equal((await post({ ...delivered, account: 'unknown-account' })).status, 204)
   assert.equal((await post({ ...delivered, account: otherAccount })).status, 204)
+  assert.equal(await eventCount(), 0)
+  const forged = await client.rpc('editferry_record_reminder_event', {
+    p_key: reminder.id, p_account: account, p_event: 'no-server-role', p_status: 'delivered', p_sequence: 99,
+  })
+  assert.ok(forged.status === 401 || forged.status === 403 || forged.status === 404)
   assert.equal(await eventCount(), 0)
   const duplicate = await Promise.all([post(delivered), post(delivered)])
   assert.deepEqual(duplicate.map(({ status }) => status), [204, 204])

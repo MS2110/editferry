@@ -15,6 +15,7 @@ import { createClient } from '@supabase/supabase-js'
 import { verifyDownloadScope, verifyOfflineRename, verifyRenameContract } from 'editferry/testing'
 import { edgeOperations, operations, pilot } from '../../examples/shared/workflow.js'
 import { checkEdgeRename, startRenameEdge } from './edge-rename.js'
+import { startReminderEdge } from './reminder-edge.js'
 import { reminderScenarios } from './reminder-scenarios.js'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
@@ -48,7 +49,7 @@ const postgres = new EmbeddedPostgres({
   onError() {},
   postgresFlags: ['-c', 'wal_level=logical', '-c', 'listen_addresses=127.0.0.1', '-k', dir],
 })
-let sql, gateway, edgePort, desktopExecutable
+let sql, gateway, edgePort, desktopExecutable, reminderEdge
 function child(bin, args, env, cwd = dir) {
   const proc = spawn(bin, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(proc)
@@ -88,7 +89,10 @@ async function serve(req, res) {
     ['/rest/v1', restPort],
     ['/powersync', syncPort],
   ]
-  if (edgePort) routes.push(['/functions/v1', edgePort])
+  if (edgePort) {
+    const target = url.pathname === '/functions/v1/editferry-reminder-webhook' ? reminderEdge?.port : edgePort
+    if (target) routes.push(['/functions/v1', target])
+  }
   for (const [prefix, port] of routes) {
     if (!url.pathname.startsWith(prefix + '/')) continue
     // The packaged app has its own origin. Allow it on this disposable gateway.
@@ -165,8 +169,9 @@ async function setup() {
   await sql.query(`
     CREATE ROLE anon NOLOGIN;
     CREATE ROLE authenticated NOLOGIN;
+    CREATE ROLE service_role NOLOGIN;
     CREATE ROLE authenticator LOGIN PASSWORD '${password}';
-    GRANT authenticated, anon TO authenticator;
+    GRANT authenticated, anon, service_role TO authenticator;
     CREATE ROLE supabase_auth_admin LOGIN PASSWORD '${password}';
     CREATE SCHEMA auth AUTHORIZATION supabase_auth_admin;
     GRANT CREATE ON DATABASE postgres TO supabase_auth_admin;
@@ -274,6 +279,7 @@ async function setup() {
   gateway = createServer((req, res) => void serve(req, res))
   gateway.listen(webPort, host)
   await once(gateway, 'listening')
+  if (useEdge) reminderEdge = await startReminderEdge({ root, freePort, ready, child, origin, privateKey: keys.privateKey, kid })
 }
 
 async function account() {
@@ -539,7 +545,7 @@ async function scenarios() {
     },
   })
   console.log('PASS packaged adapter contract, including concurrent duplicate deliveries')
-  await reminderScenarios({ origin, sql, client, unassigned: sessionClient(other), ...pilot, user, phone, desktop, see, rename, downloadedRows })
+  await reminderScenarios({ reminderEdge, origin, sql, client, unassigned: sessionClient(other), ...pilot, user, phone, desktop, see, rename, downloadedRows })
 }
 
 try {
