@@ -1,6 +1,6 @@
 # Web task startup measurement
 
-Bundling the SQLite worker’s JavaScript into one file gave essentially the same opening times as the current build. On a fresh browser profile, both took a median **1.13 seconds** to show an editable title. Reopening the same task took **0.36 seconds** in both builds. The slowest of the six fresh opens took 1.40 seconds with the current build and 1.72 seconds with the single-file worker. We kept the current build. The table gives the median (p50) and the slowest of six trials (p95).
+Bundling the SQLite worker’s JavaScript into one file gave essentially the same opening times as the pilot at `d007001`. On a fresh browser profile, the median wait for an editable title was **1,133 ms** with the existing build and **1,136 ms** with the single-file worker. Reopening the same task took **365 ms** in both builds. The slowest of the six fresh opens took 1.40 seconds with the existing build and 1.72 seconds with the single-file worker. We kept the existing build. The table gives the median (p50) and the slowest of six trials (p95).
 
 | Elapsed time in ms | Split worker p50 / p95 | Inline worker p50 / p95 |
 | --- | ---: | ---: |
