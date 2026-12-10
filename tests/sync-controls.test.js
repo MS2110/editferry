@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { databaseName, SyncRollout, TaskSession, taskSchema } from 'editferry'
 
-function token() {
-  return 'fixture.' + Buffer.from(JSON.stringify({ session_id: randomUUID() })).toString('base64url') + '.fixture'
+function token(claims = { session_id: randomUUID(), exp: Math.floor(Date.now() / 1000) + 300 }) {
+  return 'fixture.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture'
 }
 
 // SQLite owns the file and transactions. Stand in for PowerSync's delivery and server replies.
@@ -114,6 +114,79 @@ function device(t) {
   }
   return host
 }
+
+test('renewal caps the lease by both sessions observed during the access check', async (t) => {
+  const now = 1_800_000_000
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 })
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  const login = randomUUID()
+  function rotate(tokenLifetime, sessionLifetime) {
+    host.session.access_token = token({ session_id: login, exp: now + tokenLifetime })
+    host.session.expires_at = now + sessionLifetime
+  }
+  for (const [before, after, lifetime] of [
+    [[10, 90], [80, 90], 10],
+    [[80, 90], [20, 90], 20],
+    [[80, 30], [80, 90], 30],
+    [[80, 90], [80, 40], 40],
+    [[80, 90], [80, 90], 60], // offline window
+  ]) {
+    rotate(...before)
+    host.access = async () => { rotate(...after); return true }
+    await task.refresh()
+    const lease = await task.db.get('select until from access')
+    assert.equal(lease.until, (now + lifetime) * 1000)
+    assert.equal((await task.snapshot()).expiresAt, lease.until)
+  }
+})
+
+test('a shorter current token bounds offline reads, saves and replay at its exact expiry', async (t) => {
+  const now = 1_800_000_000
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 })
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  const login = randomUUID()
+  host.session.access_token = token({ session_id: login, exp: now + 90 })
+  await task.refresh()
+  host.session.access_token = token({ session_id: login, exp: now + 5 })
+  const boundary = (now + 5) * 1000
+  t.mock.timers.setTime(boundary - 1)
+  assert.equal((await task.snapshot()).expiresAt, boundary)
+  await task.save('Queued before expiry', 1)
+  t.mock.timers.setTime(boundary)
+  assert.deepEqual(await task.snapshot(), { access: 'locked' })
+  assert.equal((await task.syncStatus()).access, 'locked')
+  await assert.rejects(task.save('Too late', 1), /verify access/)
+  await assert.rejects(task.upload(), /renew this session/)
+  assert.equal(host.receipts.size, 0)
+  assert.equal((await task.db.get('select attempts from draft')).attempts, 0)
+})
+
+test('invalid or missing expiry locks the cache and cannot renew a lease', async (t) => {
+  const host = device(t)
+  const task = host.open()
+  t.after(() => task.close())
+  const login = randomUUID()
+  const future = host.session.expires_at
+  const valid = token({ session_id: login, exp: future })
+  host.session.access_token = valid
+  await task.refresh()
+  for (const field of ['exp', 'expires_at']) {
+    for (const value of [undefined, null, String(future), [future], Number.MAX_SAFE_INTEGER]) {
+      host.session.access_token = field === 'exp' ? token({ session_id: login, exp: value }) : valid
+      host.session.expires_at = field === 'expires_at' ? value : future
+      assert.deepEqual(await task.snapshot(), { access: 'locked' })
+      await assert.rejects(task.save('Cannot save', 1), /verify access/)
+      await assert.rejects(task.refresh(), /renew this session/)
+    }
+  }
+  host.allowed = false
+  await task.refresh()
+  assert.equal((await task.snapshot()).access, 'denied')
+})
 
 test('title limit must be a positive safe integer', (t) => {
   const { scope } = device(t)

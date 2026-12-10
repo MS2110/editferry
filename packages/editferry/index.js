@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
-import { sessionId, uuid } from './session-id.js'
+import { sessionClaims, uuid } from './session-id.js'
 import { Schema, Table, column } from '@powersync/common'
 import { assertEnabled, editingState } from './rollout.js'
 import { checkedRequest, readSyncStatus, recordOutcome } from './sync-status.js'
@@ -36,10 +36,10 @@ const maxAttempts = 5
 const pilotTitleLimit = 200
 const terminal = ['synced', 'conflict', 'rejected', 'incompatible', 'paused']
 
-function loginId(session) {
-  const id = sessionId(session)
-  if (!id) throw new EditError('Reconnect with a valid Supabase session.')
-  return id
+function expiryMs(seconds) {
+  if (typeof seconds !== 'number') return NaN
+  const ms = seconds * 1000
+  return Number.isSafeInteger(ms) ? ms : NaN
 }
 
 class EditError extends Error {}
@@ -96,6 +96,8 @@ export function databaseName({ project, actor, workspace, task }) {
 export class TaskSession {
   #snapshotListeners = new Map()
   #maxTitleLength
+  #lastToken
+  #lastClaims
 
   constructor({
     db, client, scope, endpoint, operations, windowMs, isCurrent, rollout, maxTitleLength = pilotTitleLimit,
@@ -139,6 +141,17 @@ export class TaskSession {
     this.assertCurrent()
     if (session?.user.id !== this.scope.actor) throw new EditError('Sign in to the original account.')
     return session
+  }
+
+  #sessionBounds(session) {
+    const token = session.access_token
+    if (token !== this.#lastToken) {
+      this.#lastToken = token
+      this.#lastClaims = sessionClaims(token)
+    }
+    if (!this.#lastClaims) throw new EditError('Reconnect with a valid Supabase session.')
+    const { login, exp } = this.#lastClaims
+    return { login, expires: Math.min(expiryMs(exp), expiryMs(session.expires_at)) }
   }
 
   async setDenied() {
@@ -185,8 +198,7 @@ export class TaskSession {
   async #requestAccess(renew) {
     const generation = this.denialGeneration
     const session = await this.identity()
-    const login = loginId(session)
-    const expires = session.expires_at * 1000
+    const { login, expires } = this.#sessionBounds(session)
     const start = Date.now()
     const allowed = await checkedRequest(
       this,
@@ -206,13 +218,13 @@ export class TaskSession {
   }
 
   async #applyAccess({ allowed, generation, start, login, expires }, renew, policy) {
-    const latest = await this.identity()
-    if (loginId(latest) !== login) throw new EditError('The active login changed.')
+    const latest = this.#sessionBounds(await this.identity())
+    if (latest.login !== login) throw new EditError('The active login changed.')
     if (!allowed) {
       await this.setDenied()
       return false
     }
-    const until = Math.min(start + this.windowMs, expires, latest.expires_at * 1000)
+    const until = Math.min(start + this.windowMs, expires, latest.expires)
     if (!Number.isSafeInteger(until) || until <= Date.now())
       throw new EditError('Reconnect to renew this session.')
     if (!renew) return !this.denied && generation === this.denialGeneration
@@ -328,13 +340,13 @@ export class TaskSession {
       now >= lease.until
     )
       return { access: 'locked', ...editing }
-    const login = loginId(session)
+    const { login, expires } = this.#sessionBounds(session)
     // fdd5f9a leases predate the login column. Its persisted Supabase session must
     // have signed in before the lease was issued to reopen it without a network.
     const signedIn = Date.parse(session.user.last_sign_in_at)
     if (lease.login ? lease.login !== login : !(signedIn <= lease.checked))
       return { access: 'locked', ...editing }
-    const expiresAt = Math.min(lease.until, lease.checked + this.windowMs, session.expires_at * 1000)
+    const expiresAt = Math.min(lease.until, lease.checked + this.windowMs, expires)
     if (!Number.isSafeInteger(expiresAt) || now >= expiresAt) return { access: 'locked', ...editing }
     return { access: 'open', expiresAt, ...editing }
   }
@@ -342,7 +354,7 @@ export class TaskSession {
   async readIdentity() {
     try {
       const session = await this.identity()
-      loginId(session)
+      this.#sessionBounds(session)
       return session
     } catch {
       this.assertCurrent()

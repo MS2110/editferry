@@ -107,12 +107,13 @@ test('lease expires at its boundary and a clock before verification locks the ca
   const session = new TaskSession({ db, scope, windowMs: 1000, isCurrent: () => active })
   const reader = (checked, until) => ({ getOptional: async () => ({ checked, until }) })
   const now = Date.now()
+  const exp = Math.floor(now / 1000) + 3600
   const auth = {
     user: { last_sign_in_at: new Date(now - 1000).toISOString() },
-    expires_at: Math.floor(now / 1000) + 3600,
+    expires_at: exp,
     access_token:
       'fixture.' +
-      Buffer.from(JSON.stringify({ session_id: randomUUID() })).toString('base64url') +
+      Buffer.from(JSON.stringify({ session_id: randomUUID(), exp })).toString('base64url') +
       '.fixture',
   }
   assert.equal((await session.grant(reader(now, now + 60000), auth)).access, 'open')
