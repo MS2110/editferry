@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Editferry",
+    "slug": "editferry-task-pilot",
+    "version": "0.0.1",
+    "android": { "package": "org.editferry.taskpilot", "allowBackup": false },
+    "ios": { "bundleIdentifier": "org.editferry.taskpilot" },
+    "plugins": ["expo-secure-store"]
+  }
+}

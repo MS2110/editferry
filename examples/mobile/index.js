@@ -1,0 +1,18 @@
+import React from 'react'
+import { AppState } from 'react-native'
+import NetInfo from '@react-native-community/netinfo'
+import { registerRootComponent } from 'expo'
+import * as SecureStore from 'expo-secure-store'
+import { PowerSyncDatabase } from '@powersync/react-native'
+import { PilotApp } from '../shared/PilotApp'
+import { taskSchema } from 'editferry'
+import { createNativeTaskPlatform } from 'editferry/react'
+import { createMobileClient } from './supabase.mjs'
+
+const url = process.env.EXPO_PUBLIC_SUPABASE_URL
+const key = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+const endpoint = process.env.EXPO_PUBLIC_POWERSYNC_URL
+const client = url && key && createMobileClient(url, key, AppState, SecureStore)
+const open = (dbFilename) => new PowerSyncDatabase({ schema: taskSchema, database: { dbFilename } })
+const platform = createNativeTaskPlatform(AppState, NetInfo)
+registerRootComponent(() => <PilotApp {...{ url, client, endpoint, open, platform }} />)

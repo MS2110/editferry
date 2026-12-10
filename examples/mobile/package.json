@@ -1,0 +1,20 @@
+{
+  "name": "@editferry/mobile-pilot",
+  "version": "0.0.1",
+  "private": true,
+  "main": "./index.js",
+  "scripts": {
+    "bundle": "expo export --platform android --platform ios --max-workers 2"
+  },
+  "dependencies": {
+    "editferry": "0.0.1-alpha.0",
+    "@powersync/react-native": "2.4.4",
+    "@op-engineering/op-sqlite": "18.2.5",
+    "@supabase/supabase-js": "2.120.0",
+    "@react-native-community/netinfo": "11.5.2",
+    "expo": "55.0.32",
+    "expo-secure-store": "55.0.18",
+    "react": "19.2.0",
+    "react-native": "0.83.10"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "@editferry/desktop-pilot",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Installed Linux desktop client for the Editferry task pilot",
+  "scripts": {"package": "node package-app.js"},
+  "devDependencies": {"@electron/packager": "20.3.1", "electron": "45.7.0"}
+}

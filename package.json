@@ -1,0 +1,20 @@
+{
+  "name": "editferry-pilot",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "workspaces": ["packages/*", "examples/web", "examples/mobile"],
+  "scripts": {
+    "build:web": "npm run build -w @editferry/web-pilot",
+    "bundle:mobile": "npm run bundle -w @editferry/mobile-pilot",
+    "test": "node --test tests/*.test.js",
+    "test:local": "bash scripts/test-packed.sh",
+    "benchmark:web": "bash scripts/test-packed.sh --benchmark",
+    "benchmark:desktop": "bash scripts/test-packed.sh --benchmark --desktop"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "playwright-core": "1.65.2"
+  }
+}
