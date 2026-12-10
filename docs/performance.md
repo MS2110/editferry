@@ -2,7 +2,9 @@
 
 ## Local measurements
 
-On 10 December 2026, Editferry showed a device-committed online rename in **48.1 ms** at p50. At the common endpoint, the editable title marked **Synced**, the direct app took **115.4 ms** and Editferry took **982.1 ms**. All six offline Editferry saves survived a browser restart and synced once on reconnect.
+On 10 December 2026, the pilot showed **Saved on this device** a median **48 ms** after the user clicked Save. Opening the task for the first time took **0.96 seconds** with Editferry and **0.44 seconds** with the direct Supabase app. After an online edit, the title showed **Synced** and was ready to edit again after **0.98 seconds** with Editferry and **0.12 seconds** with the direct app.
+
+All six offline Editferry saves survived a browser restart and synced once on reconnect. The table shows the median (p50) and the time within which 95% of the samples finished (p95). Each API request had a fixed 100 ms delay.
 
 | Elapsed time in ms | Direct p50 / p95 | Editferry p50 / p95 |
 | --- | ---: | ---: |
