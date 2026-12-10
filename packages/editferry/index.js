@@ -247,21 +247,26 @@ export class TaskSession {
       return
     }
     const generation = this.denialGeneration
-    const [cleanup, permission] = await Promise.allSettled([this.purgeIfRevoked(), this.#requestAccess(true)])
-    if (cleanup.status === 'rejected') {
-      // A storage failure cannot turn a confirmed denial into an offline fallback.
-      if (permission.status === 'fulfilled' && !permission.value.allowed)
-        await this.#applyAccess(permission.value, true)
-      throw cleanup.reason
-    }
+    const cleanupRequest = this.purgeIfRevoked()
+    const permissionRequest = this.#requestAccess(true).then(async (result) => {
+      // Hide cached work on a confirmed denial, even while SQLite is opening.
+      if (!result.allowed) await this.#applyAccess(result, true)
+      return result
+    })
+    const [cleanup, permission] = await Promise.allSettled([cleanupRequest, permissionRequest])
     // A persisted revocation requires a new online decision after the engine has cleared.
-    if (cleanup.value && generation === this.denialGeneration) return
+    if (cleanup.status === 'fulfilled' && cleanup.value && generation === this.denialGeneration) return
     if (permission.status === 'rejected') throw permission.reason
+    if (cleanup.status === 'rejected') throw cleanup.reason
     return permission.value
   }
 
   async refreshConnection() {
     const permission = await this.#prepareRefresh()
+    if (permission?.allowed === false) {
+      await this.purgeIfRevoked()
+      return
+    }
     let policy
     try {
       policy = await this.checkRollout()

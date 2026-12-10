@@ -152,6 +152,29 @@ test('overlapping refreshes share one early RPC and wait for SQLite before openi
   assert.equal(host.receipts.size, 0)
 })
 
+test('a confirmed startup denial immediately hides a previously valid cached title', async (t) => {
+  const host = device(t)
+  const original = host.open()
+  await original.refresh()
+  await original.save('Pending before restart', 1)
+  await original.close()
+  const task = host.open()
+  t.after(() => task.close())
+  const ready = holdStartup(task)
+  host.access = async () => false
+  const checking = task.refresh()
+  try {
+    await new Promise(setImmediate)
+    assert.equal((await task.snapshot()).access, 'denied')
+    await assert.rejects(task.save('Too late', 1), /verify access/)
+  } finally {
+    ready.resolve()
+    await checking
+  }
+  assert.equal(await task.db.getNextCrudTransaction(), null)
+  assert.equal(host.receipts.size, 0)
+})
+
 test('SQLite startup failure still locks a denied scope and retries a failed marker write', async (t) => {
   const host = device(t)
   const original = host.open()

@@ -48,4 +48,6 @@ Across 12 alternating pairs on the same task screen, starting the access RPC dur
 
 The first cold title appeared sooner in 9 of 12 pairs and the warm title in all 12. The cold reply now arrives while SQLite is still opening. Cold timings varied on the shared host. In an exploratory six-pair run, overlap improved all six warm reopens but only two cold opens.
 
-Refresh still waits for the local revocation check before applying permission. If startup finds a persisted purge marker, it clears the engine and checks permission again. Rollout-controlled sessions retain their cleanup → rollout → access order. To repeat the permission comparison with the local prerequisites above, run `node tests/performance/startup.js --permission`. Its JSON includes each pair and the stage timings.
+A grant takes effect after the app checks the local database and confirms the same login is still active. A confirmed denial hides the title immediately. If a previous revocation interrupted cleanup, the app finishes clearing the data and checks access again before reopening the task. Apps using the rollout switch still check it before requesting access.
+
+Run `npm run --silent benchmark:web -- --permission` to repeat the comparison locally. The JSON output includes each pair and its timings.

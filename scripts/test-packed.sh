@@ -9,13 +9,16 @@ if [[ ${1:-} == --benchmark ]]; then
   if [[ ${1:-} == --startup ]]; then
     benchmark=(tests/performance/startup.js)
     shift
+  elif [[ ${1:-} == --permission ]]; then
+    benchmark=(tests/performance/startup.js --permission)
+    shift
   elif [[ ${1:-} == --upload-profile ]]; then
     benchmark+=(--upload-profile)
     shift
   fi
 fi
 if (( $# > 1 )); then
-  echo 'Usage: test-packed.sh [--benchmark [--startup | --upload-profile]] [commit-or-tag]' >&2
+  echo 'Usage: test-packed.sh [--benchmark [--startup | --permission | --upload-profile]] [commit-or-tag]' >&2
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)

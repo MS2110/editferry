@@ -36,7 +36,7 @@ Times start at navigation or the browser's click event timestamp. Screen times e
 
 These measurements cover one foreground headless Chromium tab on a shared Linux host, with a warm backend and one outstanding edit per task. Browser process launch, interactive login and real WAN transit are outside the timings. Native devices, multi-record backlogs and production deployments need separate measurements.
 
-A separate experiment timed worker startup, the permission check and the first task download. Combining the worker’s JavaScript into one file gave the same median opening time, so the pilot keeps its existing build. [Startup measurements and reproduction](web-startup-measurement.md)
+Starting the permission request while SQLite opens cut median warm reopen time from 348 to 249 ms in 12 paired trials. Cold opens varied more. Changing how the worker JavaScript was bundled made little difference. [Startup measurements and reproduction](web-startup-measurement.md)
 
 ## Reproduce
 
