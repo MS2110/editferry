@@ -19,12 +19,14 @@ import { startReminderEdge } from './reminder-edge.js'
 import { reminderScenarios } from './reminder-scenarios.js'
 import { mobileTarget } from './mobile/native.js'
 import { ready } from './ready.js'
+import { priorPilot, upgradeScenario, waitForActiveConfig } from './upgrade.js'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const [, , mode, platform, device] = process.argv
 const mobile = mode === '--mobile'
-if (mode && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
-  throw new Error('Usage: node tests/live/run.js [--mobile android|ios <emulator or simulator ID>]')
+const upgrade = mode === '--upgrade' && process.argv.length === 3 ? priorPilot(root) : null
+if (mode && !upgrade && (!mobile || !['android', 'ios'].includes(platform) || !device || process.argv.length !== 5)) {
+  throw new Error('Usage: node tests/live/run.js [--upgrade | --mobile android|ios <emulator or simulator ID>]')
 }
 if (mobile && (process.env.EDITFERRY_TEST_DESKTOP === '1' || process.env.EDITFERRY_RENAME_TRANSPORT === 'edge')) {
   throw new Error('The installed mobile pilot uses the RPC transport. Run desktop and Edge checks separately.')
@@ -47,6 +49,9 @@ async function freePort() {
 
 const [pgPort, authPort, restPort, syncPort, webPort] = await Promise.all(Array.from({ length: 5 }, freePort))
 const origin = 'http://' + host + ':' + webPort
+const syncOrigin = 'http://' + host + ':' + syncPort
+const syncConfigPath = path.join(dir, 'sync-config.yaml')
+const syncConfig = () => readFile(path.join(root, 'powersync/sync-config.yaml'), 'utf8')
 const publicKey = 'editferry-loopback-test' // The fixture gateway only routes HTTP; downstream services verify JWTs.
 const password = randomBytes(32).toString('hex')
 const pgUri = 'postgresql://postgres:' + password + '@' + host + ':' + pgPort
@@ -60,7 +65,7 @@ const postgres = new EmbeddedPostgres({
   onError() {},
   postgresFlags: ['-c', 'wal_level=logical', '-c', 'listen_addresses=127.0.0.1', '-k', dir],
 })
-let sql, gateway, edgePort, desktopExecutable, reminderEdge
+let sql, gateway, edgePort, desktopExecutable, reminderEdge, powerSync
 function child(bin, args, env, cwd = dir) {
   const proc = spawn(bin, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(proc)
@@ -138,6 +143,8 @@ async function serve(req, res) {
         const headers = { ...response.headers }
         if (fromDesktop) headers['access-control-allow-origin'] = 'editferry://app'
         res.writeHead(response.statusCode, headers)
+        // A PowerSync restart can cut an established stream after its headers arrive.
+        response.on('error', () => res.destroy())
         response.pipe(res)
       },
     )
@@ -163,6 +170,49 @@ async function serve(req, res) {
   } catch {
     res.writeHead(404).end()
   }
+}
+
+async function applyMigrations(alreadyApplied = new Map()) {
+  const migrations = path.join(root, 'supabase/migrations')
+  for (const file of (await readdir(migrations)).sort()) {
+    if (!alreadyApplied.has(file)) await sql.query(await readFile(path.join(migrations, file), 'utf8'))
+  }
+}
+
+async function startPowerSync() {
+  powerSync = child(
+    process.execPath,
+    [
+      '--import', path.join(root, 'tests/live/loopback.js'),
+      path.join(root, 'tests/live/node_modules/@powersync/service-image/lib/entry.js'),
+      'start',
+      '-c',
+      path.join(dir, 'service.yaml'),
+    ],
+    {
+      PS_SOURCE_URI: pgUri.replace('postgres:', 'pilot_replication:') + '/postgres',
+      PS_STORAGE_URI: pgUri.replace('postgres:', 'pilot_storage:') + '/buckets',
+      PS_DATABASE_SSLMODE: 'disable',
+      PS_SUPABASE_JWKS_URI: 'http://' + host + ':' + authPort + '/.well-known/jwks.json',
+      ...(upgrade && { PS_TEST_API_TOKEN: upgrade.token }),
+    },
+  )
+  await ready('PowerSync', syncOrigin + '/probes/readiness', powerSync, undefined, 120_000)
+}
+
+async function upgradePowerSync() {
+  const updatedRules = await syncConfig()
+  assert.notEqual(updatedRules, upgrade.rules, 'The pilot must deploy a different sync config')
+  await applyMigrations(upgrade.migrations)
+  await writeFile(syncConfigPath, updatedRules)
+  const started = performance.now()
+  await stopChild(powerSync)
+  const unavailable = await fetch(origin + '/powersync/probes/readiness', { signal: AbortSignal.timeout(3000) })
+  await unavailable.body?.cancel()
+  assert.equal(unavailable.status, 502)
+  await startPowerSync()
+  await waitForActiveConfig(syncOrigin, upgrade.token, updatedRules)
+  console.log(`PASS PowerSync restarted and activated the new rules in ${Math.round(performance.now() - started)} ms`)
 }
 
 async function setup() {
@@ -219,9 +269,11 @@ async function setup() {
   await sql.query(`CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid STABLE LANGUAGE sql AS
     $$ SELECT (nullif(current_setting('request.jwt.claims', true),'')::jsonb->>'sub')::uuid $$;
     GRANT USAGE ON SCHEMA auth TO authenticated;`)
-  const migrations = path.join(root, 'supabase/migrations')
-  for (const file of (await readdir(migrations)).sort())
-    await sql.query(await readFile(path.join(migrations, file), 'utf8'))
+  if (upgrade) {
+    for (const migration of upgrade.migrations.values()) await sql.query(migration)
+  } else {
+    await applyMigrations()
+  }
   await sql.query(
     'CREATE PUBLICATION powersync FOR TABLE public.editferry_tasks, public.editferry_task_grants',
   )
@@ -237,35 +289,19 @@ async function setup() {
   })
   await ready('PostgREST', 'http://' + host + ':' + restPort + '/', rest)
   if (useEdge) edgePort = await startRenameEdge({ root, freePort, child, ready, origin, publicKey })
-  await writeFile(
-    path.join(dir, 'sync-config.yaml'),
-    await readFile(path.join(root, 'powersync/sync-config.yaml')),
-  )
+  await writeFile(syncConfigPath, upgrade?.rules ?? await syncConfig())
   const config = (await readFile(path.join(root, 'powersync/service.yaml'), 'utf8')).replace(
     'port: 8080',
     'port: ' + syncPort,
   )
   await writeFile(
     path.join(dir, 'service.yaml'),
-    config + '\ntelemetry:\n  disable_telemetry_sharing: true\n',
+    config + '\ntelemetry:\n  disable_telemetry_sharing: true\n' +
+      (upgrade ? '\napi:\n  tokens:\n    - !env PS_TEST_API_TOKEN\n' : ''),
   )
   await mkdir(path.join(dir, '.probes'))
-  const ps = child(
-    process.execPath,
-    [
-      path.join(root, 'tests/live/node_modules/@powersync/service-image/lib/entry.js'),
-      'start',
-      '-c',
-      path.join(dir, 'service.yaml'),
-    ],
-    {
-      PS_SOURCE_URI: pgUri.replace('postgres:', 'pilot_replication:') + '/postgres',
-      PS_STORAGE_URI: pgUri.replace('postgres:', 'pilot_storage:') + '/buckets',
-      PS_DATABASE_SSLMODE: 'disable',
-      PS_SUPABASE_JWKS_URI: 'http://' + host + ':' + authPort + '/.well-known/jwks.json',
-    },
-  )
-  await ready('PowerSync', 'http://' + host + ':' + syncPort + '/probes/readiness', ps, undefined, 120_000)
+  await startPowerSync()
+  if (upgrade) await waitForActiveConfig(syncOrigin, upgrade.token, upgrade.rules)
   console.log('PowerSync is ready. Building the test clients.')
   const web = path.join(root, 'examples/web')
   const build = child(
@@ -631,7 +667,15 @@ try {
   const target = mobile ? await mobileTarget(platform, device) : null
   await setup()
   if (mobile) await mobileScenarios(target)
-  else await scenarios()
+  else if (upgrade) {
+    await upgradeScenario({
+      sql, pilot, account, seedTask, taskState, browser, login, rename, see, expectLocalTitle,
+      downloadedRows, titleRows, upgradePowerSync, closeBrowser: async (context) => {
+        await context.close()
+        browsers.delete(context)
+      },
+    })
+  } else await scenarios()
   if (useEdge) await checkEdgeRename({ origin, publicKey, sql, account })
 } finally {
   await Promise.all([...browsers].map((browser) => browser.close()))

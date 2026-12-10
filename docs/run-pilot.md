@@ -26,7 +26,11 @@ on conflict (user_id, workspace_id, task_id) do nothing;
 create publication powersync for table public.editferry_tasks, public.editferry_task_grants;
 ```
 
-When upgrading an existing pilot, apply the migrations before activating the updated PowerSync rules. The migration fills in a bucket key for each existing task. The rules look up the current key through the reader's grant, so a fresh download contains the current title revision without earlier titles. Keep the key and grant fields in the replication source and project only `id`, `title` and `title_version` to clients.
+## Upgrade a running PowerSync pilot
+
+1. Apply `20261210141607_current_task_title_download.sql` to the existing source database while the old rules are still running. The migration gives each existing task a bucket key for its current title revision.
+2. Replace `powersync/sync-config.yaml` with the updated file, then restart PowerSync. For the pilot Compose service, run `docker compose -f powersync/compose.yaml restart powersync`. Keep the same source and bucket storage databases, service URL and client profiles. [PowerSync's file-based example](https://github.com/powersync-ja/self-host-demo/blob/main/demos/supabase/powersync/sync-config.yaml)
+3. Expect a brief interruption in sync while PowerSync restarts, then allow time for it to replicate and activate the new rules. Reconnect with the original profile and check that any pending rename syncs once and appears on a second client. A fresh download should deliver only the current authorized title and its `id` and `title_version`.
 
 ## Open the clients
 
@@ -51,6 +55,7 @@ For the full local browser check, run `npm run test:local` from a full Git clone
 - `npm test` exercises the migration's permissions, projection, receipt replay, conflicts, account checks and the client's lease boundaries.
 - `npm run bundle:mobile` exports the iOS and Android Hermes bundles. Use the [installed mobile restart test](#run-the-installed-mobile-restart-test) to exercise native storage and a full process restart.
 - With Node 24, install the live harness with `npm ci --prefix tests/live`. Provide standalone Supabase Auth and PostgREST executables via `EDITFERRY_AUTH_BIN` and `EDITFERRY_POSTGREST_BIN`, and a Chromium executable via `EDITFERRY_CHROMIUM`. Run `node tests/live/run.js` as an ordinary user. The harness provisions disposable PostgreSQL databases, runs real auth, RPC and replication services, builds the desktop app and uses separate browser profiles. Credentials are generated for that run. It cleans up the processes and profiles on completion. The tested standalone binaries are available from the [Supabase Auth 2.198.0 release](https://github.com/supabase/auth/releases/tag/v2.198.0) and the [PostgREST 16.6 release](https://github.com/PostgREST/postgrest/releases/tag/v16.6).
+- Run `node tests/live/run.js --upgrade` with those prerequisites and a Git checkout containing `4c84104`. The harness starts the prior pilot's schema and rules, saves an offline rename, then applies the new migration and restarts PowerSync against the same databases. It checks a fresh download before reconnecting the original profile, then checks the receipt and second client's title.
 - With Deno 2 available, run `EDITFERRY_RENAME_TRANSPORT=edge node tests/live/run.js` with the same prerequisites. Set `EDITFERRY_DENO_BIN` if Deno is outside your PATH. This adds the real function handler in a loopback Deno process and routes browser uploads through it. The checks cover a dropped acknowledgement with a second profile observing the single accepted revision, concurrent calls, a fresh session for the original actor, a mismatched account, changed grants, and the shared receipt across Edge and RPC delivery.
 
 | Device check | Expected observation |
@@ -117,6 +122,8 @@ node tests/live/run.js
 ## Verification record · December 10, 2026
 
 The isolated run used PostgreSQL 17.12, Supabase Auth 2.198.0, PostgREST 16.6, PowerSync Service 1.29.1 and the PowerSync web SDK 2.7.2. Two Chromium 153 profiles used independent on-disk databases. The test stopped the first browser process, relaunched its profile with network access disabled and read its pending title. After the gateway dropped the successful write response, retry left the database at revision 2 with exactly one receipt. The other profile displayed the new title.
+
+A separate in-place run upgraded the PowerSync rules from `4c84104` to `939ec2a` using the same two databases. The replacement process activated the new rules about 3.2 seconds after restart began on loopback. Before the cutover a fresh download contained revisions 1 and 2. Afterward it contained only revision 2 for the authorized account. The original profile reopened with the draft offline. Reconnecting wrote one receipt for that operation, and the already-open second profile received revision 3.
 
 The run also passed a conflict between two authorized users, a write-permission rejection, a read revocation, an account switch with pending work, an offline workspace switch, and expiry of the simulated 15-minute window. Inspection of a complete PowerSync download confirmed the task ID, title and title revision were the only record fields. The unassigned user and wrong-workspace requests each received zero rows.
 
