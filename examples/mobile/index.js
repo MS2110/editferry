@@ -7,6 +7,7 @@ import { createClient } from '@supabase/supabase-js'
 import { PowerSyncDatabase } from '@powersync/react-native'
 import { PilotApp } from '../shared/PilotApp'
 import { taskSchema } from 'editferry'
+import { createNativeTaskPlatform } from 'editferry/react'
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL
 const key = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -18,16 +19,5 @@ const storage = {
 }
 const client = url && key && createClient(url, key, { auth: { storage, detectSessionInUrl: false } })
 const open = (dbFilename) => new PowerSyncDatabase({ schema: taskSchema, database: { dbFilename } })
-const platform = {
-  isForeground: () => AppState.currentState == null || AppState.currentState === 'active',
-  subscribeForeground(listener) {
-    const subscription = AppState.addEventListener('change', (state) => listener(state === 'active'))
-    return () => subscription.remove()
-  },
-  subscribeReconnect(listener) {
-    return NetInfo.addEventListener((state) => {
-      if (state.isConnected) listener()
-    })
-  },
-}
+const platform = createNativeTaskPlatform(AppState, NetInfo)
 registerRootComponent(() => <PilotApp {...{ url, client, endpoint, open, platform }} />)

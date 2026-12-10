@@ -10,6 +10,20 @@ export interface TaskEditorPlatform {
 /** Browser visibility and reconnect events for a web or Electron renderer. */
 export const webTaskPlatform: TaskEditorPlatform
 
+/** Pass React Native's AppState and the app's NetInfo instance once at module scope. */
+export function createNativeTaskPlatform(
+  appState: {
+    readonly currentState: string | null
+    addEventListener(type: 'change', listener: (state: string) => void): { remove(): void }
+  },
+  netInfo: {
+    addEventListener(listener: (state: {
+      isConnected: boolean | null
+      isInternetReachable: boolean | null
+    }) => void): () => void
+  },
+): TaskEditorPlatform
+
 export interface TaskEditorOptions<Client extends Pick<SupabaseClient, 'auth'>> {
   client: Client | null | undefined
   /** Select the task for this signed-in account. Return null while the editor is offscreen. */

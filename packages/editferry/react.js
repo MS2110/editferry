@@ -19,6 +19,27 @@ export const webTaskPlatform = {
   },
 }
 
+export function createNativeTaskPlatform(appState, netInfo) {
+  return {
+    isForeground: () => appState.currentState === 'active',
+    subscribeForeground(listener) {
+      const subscription = appState.addEventListener('change', state => listener(state === 'active'))
+      return () => subscription.remove()
+    },
+    subscribeReconnect(listener) {
+      let wasOffline = false
+      return netInfo.addEventListener(({ isConnected, isInternetReachable }) => {
+        if (isConnected === false || isInternetReachable === false) {
+          wasOffline = true
+        } else if (wasOffline && isConnected === true) {
+          wasOffline = false
+          listener()
+        }
+      })
+    },
+  }
+}
+
 function sameLogin(left, right) {
   if (!left || !right || left.user.id !== right.user.id) return false
   const id = sessionId(left)
